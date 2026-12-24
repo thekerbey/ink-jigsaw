@@ -47,7 +47,7 @@ python server.py projects/mybook --open
 
 - **Drag** a loose shape onto the ink, and back to the shelf to take it off. Corners resize, Shift with a corner stretches, the round handle turns.
 - **Draw** a letter yourself if nothing fits, and press Done. Each drawing is a separate shape with its own colour.
-- Around each loose shape: **✓** looks like this, show more; **✗** not this one; **−** clear out its lookalikes; **+** mark it, then press **Group** to fold several into one and shorten the list.
+- Around each loose shape: **✓** looks like this: it moves to the Yes box and more like it come up; **✗** not this one; **−** clear out its lookalikes; **+** mark it, then press **Group** to fold several into one and shorten the list.
 - **Group**, with nothing marked, joins pieces and drawings on the ink that belong together.
 - **Next** saves. Unfinished work stays in your browser until then.
 - Ctrl and scroll zooms, or pinch on a phone. The ribbed wheel turns through all the shapes, round and round.
