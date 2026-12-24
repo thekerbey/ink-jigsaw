@@ -1,0 +1,82 @@
+# Ink jigsaw
+
+A puzzle for reading difficult handwriting. The ink is lifted off page images as outlines. You get one joined or unclear shape at a time, with its place on the page behind it, and fit loose letter shapes onto it, much like a jigsaw. Your answers are saved with their place on the page and can be turned into training data for handwriting readers such as [kraken](https://kraken.re).
+
+It works on any script, from right to left or left to right. It needs no graphics card, and nothing leaves your computer.
+
+## Try it
+
+You need Python 3.10 or newer.
+
+```
+git clone https://github.com/thekerbey/ink-jigsaw
+cd ink-jigsaw
+python -m pip install -r requirements.txt
+python demo.py
+python build.py demo-pages -o projects/demo --title "Demo"
+python server.py projects/demo --open
+```
+
+`demo.py` draws three pages of invented text, so you can try the game before using pages of your own.
+
+## Use your own pages
+
+Put page images in a folder and build a project:
+
+```
+python build.py my-pages -o projects/mybook --title "My manuscript" --direction rtl
+python server.py projects/mybook --open
+```
+
+- Pages should be upright, with dark writing on lighter paper.
+- Lines are found from the ink, which is enough for fairly straight pages. For curved or crowded pages, segment them first with kraken, eScriptorium or Transkribus, and put the PAGE or ALTO xml beside each image under the same name. The baselines in it are then used.
+- Shapes that are least certain and stand for the most copies come first.
+
+**Name the letters.** The loose shapes start without names, because the program does not know your script. Open `projects/mybook/library.html`, write a text file with one line per shape you know (number, tab, letter), and build again **into a new folder** with `--labels labels.tsv`. The numbers stay the same as long as the pages and settings do.
+
+**Settings worth trying**
+
+| Option | Meaning |
+|---|---|
+| `--widest 0.75` | widest loose shape, in line pitches. Wider pieces are taken for joined letters |
+| `--alike 0.66` | how much two pieces must overlap to count as one symbol. Lower gathers more together |
+| `--shapes 300` | how many shapes to solve |
+| `--library 400` | how many loose shapes to choose from |
+
+## Play
+
+- **Drag** a loose shape onto the ink, and back to the shelf to take it off. Corners resize, Shift with a corner stretches, the round handle turns.
+- **Draw** a letter yourself if nothing fits, and press Done. Each drawing is a separate shape with its own colour.
+- Around each loose shape: **✓** looks like this, show more; **✗** not this one; **−** clear out its lookalikes; **+** mark it, then press **Group** to fold several into one and shorten the list.
+- **Group**, with nothing marked, joins pieces and drawings on the ink that belong together.
+- **Next** saves. Unfinished work stays in your browser until then.
+- Ctrl and scroll zooms, or pinch on a phone. The ribbed wheel turns through all the shapes, round and round.
+
+## Get the training data
+
+```
+python export.py projects/mybook
+```
+
+This writes a `training` folder: every answer with its place on the page (`answers.jsonl`), tables of placed letters, drawings and marks, letter masks for small models (`letters.npz`), and image and text pairs for line readers. The pairs need named letters. Each answer also lists every other copy of the same symbol, so one answer can be applied to all of them, once you have checked that they really are alike.
+
+## On a phone
+
+The server answers only on its own computer and has no sign-in. **Do not open its port to the internet.** A private link such as [Tailscale](https://tailscale.com) lets your own phone reach it:
+
+```
+tailscale serve --bg --http=80 8793
+python server.py projects/mybook --allow my-computer.my-tailnet.ts.net
+```
+
+Use the name that `tailscale serve` prints.
+
+## Good to know
+
+- The percentages say how much of a loose shape lies on the ink at its best place. They do not say that the letter is right.
+- Page images may be under copyright or a library's terms. `projects/` is kept out of git, so your pages and answers are not uploaded by accident.
+- The builder is young. It has been tried on the invented demo pages; the game itself was first made for a 14th-century Hebrew-script manuscript, with shapes prepared by other tools.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).

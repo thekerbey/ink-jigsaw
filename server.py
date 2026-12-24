@@ -1,0 +1,106 @@
+"""Serve a project on this computer and keep every answer in its answers.sqlite. Nothing is overwritten: each change is a new row.
+
+  python server.py projects/mybook            then open http://localhost:8793
+  python server.py projects/mybook --allow my-pc.tail1234.ts.net     also answer to that name, through a private link
+
+It listens on this computer only and has no sign-in of its own. To use it from a phone, put a private link such as
+"tailscale serve" in front of it. Do not open the port to the internet.
+"""
+import argparse, gzip, hashlib, http.server, json, os, re, sqlite3, threading, time, webbrowser
+
+here = os.path.dirname(os.path.abspath(__file__))
+ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+ap.add_argument('project')
+ap.add_argument('--port', type=int, default=8793)
+ap.add_argument('--allow', action='append', default=[], metavar='NAME', help='another host name to answer to')
+ap.add_argument('--open', action='store_true', help='open the browser')
+A = ap.parse_args()
+P = os.path.abspath(A.project)
+SHAPES = open(os.path.join(P, 'shapes.json.gz'), 'rb').read()
+META = json.load(open(os.path.join(P, 'meta.json'), encoding='utf8'))
+VER = hashlib.sha256(SHAPES).hexdigest()[:10]
+DB, LOCK = os.path.join(P, 'answers.sqlite'), threading.Lock()
+HOSTS = {f'localhost:{A.port}', f'127.0.0.1:{A.port}', *A.allow}
+
+
+def db():
+    c = sqlite3.connect(DB, timeout=20)
+    c.execute('create table if not exists answers(n integer primary key autoincrement, id integer, at text, page text, line integer, place_in_line integer, how text, letters text, answer text)')
+    return c
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def out(self, b, kind='application/json; charset=utf-8', code=200, packed=False, keep=False):
+        self.send_response(code)
+        if packed:
+            self.send_header('Content-Encoding', 'gzip')
+        self.send_header('Content-Type', kind)
+        self.send_header('Content-Length', str(len(b)))
+        self.send_header('Cache-Control', 'private, max-age=31536000, immutable' if keep else 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.end_headers()
+        self.wfile.write(b)
+
+    def ours(self):
+        """only pages of this very site may talk to us"""
+        h, o = self.headers.get('Host', ''), self.headers.get('Origin')
+        return h in HOSTS and (o is None or o in (f'http://{h}', f'https://{h}'))
+
+    def do_GET(self):
+        if not self.ours():
+            return self.out(b'{}', code=403)
+        p = self.path.split('?')[0]
+        if p == '/':
+            h = open(os.path.join(here, 'app.html'), encoding='utf8').read().replace('SHAPES_AT', f'/shapes-{VER}').replace('PROJECT', VER)
+            return self.out(gzip.compress(h.encode()), 'text/html; charset=utf-8', packed=True)
+        if p == f'/shapes-{VER}':
+            return self.out(SHAPES, packed=True, keep=True)
+        m = re.fullmatch(r'/photo/(\d+w?)\.webp', p)
+        if m:
+            f = os.path.join(P, 'photos', m[1] + '.webp')
+            if os.path.exists(f):
+                return self.out(open(f, 'rb').read(), 'image/webp', keep=True)
+        if p == '/answers':
+            with LOCK:
+                c = db()
+                r = c.execute('select id, answer from answers where n in (select max(n) from answers group by id)').fetchall()
+                c.close()
+            return self.out(json.dumps({i: json.loads(a) for i, a in r}, ensure_ascii=False).encode())
+        self.out(b'not here', 'text/plain', 404)
+
+    def do_POST(self):
+        n = int(self.headers.get('Content-Length') or 0)
+        if not self.ours() or self.path != '/save' or not 0 < n < 2_000_000 or 'json' not in self.headers.get('Content-Type', ''):
+            return self.out(b'{}', code=403)
+        try:
+            d = json.loads(self.rfile.read(n))
+            i, a = int(d['id']), d['answer']
+            m, how = META[str(i)], str(a['how'])
+            if how in ('draft', 'unfinished'):
+                raise ValueError
+        except Exception:
+            return self.out(b'{}', code=400)
+        with LOCK:
+            c = db()
+            with c:
+                c.execute('insert into answers(id,at,page,line,place_in_line,how,letters,answer) values(?,?,?,?,?,?,?,?)',
+                          (i, time.strftime('%Y-%m-%dT%H:%M:%S%z'), m['page'], m['line'], m['place_in_line'], how, str(a.get('letters', '')), json.dumps(a, ensure_ascii=False)))
+            c.close()
+        self.out(b'{"saved":true}')
+
+    def log_message(self, *a):
+        pass
+
+
+if __name__ == '__main__':
+    db().close()
+    http.server.ThreadingHTTPServer.allow_reuse_address = os.name != 'nt'
+    s = http.server.ThreadingHTTPServer(('127.0.0.1', A.port), Handler)
+    u = f'http://localhost:{A.port}/'
+    print(f'Open {u}\nAnswers are kept in {DB}\nLeave this running while you play; Ctrl+C stops it.', flush=True)
+    if A.open:
+        threading.Timer(.6, lambda: webbrowser.open(u)).start()
+    try:
+        s.serve_forever()
+    except KeyboardInterrupt:
+        pass
