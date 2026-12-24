@@ -81,7 +81,7 @@ button{font:inherit;color:inherit;background:transparent;border:0;border-radius:
 <script>
 let LOW=21,HIGH=-21,RTL=true;
 const $=x=>document.getElementById(x),NS='http://www.w3.org/2000/svg',S=$('stage'),COL=['#2864eb','#e12828','#14a03c','#be28be','#e68c00','#0c8f9c','#7a5a12'];
-let PV=38;try{const o=localStorage.getItem('ink-jigsaw-pen');PV=Math.min(100,Math.max(0,+(localStorage.getItem('ink-jigsaw-pen2')??(o==null?38:Math.round(o*.643)))))}catch(e){}const penW=()=>.35+13.65*(PV/100)**2; // parabolic: fine at the thin end, thick enough at the other to colour a letter in
+let PV=43;try{PV=Math.min(100,Math.max(0,+(localStorage.getItem('ink-jigsaw-pen2')??43)))}catch(e){}const penW=()=>.35+13.65*(PV/100)**2; // parabolic: fine at the thin end, thick enough at the other to colour a letter in
 let MK=.7;try{MK=Math.min(1,Math.max(.4,+localStorage.getItem('ink-jigsaw-marks')||.7))}catch(e){}
 let grouping=false,CH=new Set(),GT={};let D=[],A={},k=0,P=[],G=[],NO=[],YES=[],LESS=[],SETS=[],PICK=[],last='',open=-1,sel=-1,pen=false,VB=[0,0,1,1],Z=1,TX=0,TY=0,U=1,touch=matchMedia('(pointer:coarse)').matches,pts=new Map(),wait=false,chain=Promise.resolve();
 const el=(t,a,x)=>{const e=document.createElementNS(NS,t);for(const q in a)e.setAttribute(q,a[q]);if(x!=null)e.textContent=x;return e};
