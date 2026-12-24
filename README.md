@@ -30,7 +30,7 @@ python server.py projects/mybook --open
 
 - Pages should be upright, with dark writing on lighter paper.
 - Lines are found from the ink, which is enough for fairly straight pages. For curved or crowded pages, segment them first with kraken, eScriptorium or Transkribus, and put the PAGE or ALTO xml beside each image under the same name. The baselines in it are then used.
-- Shapes that are both uncertain and crucial come first. The grid button in the toolbar opens a table of all of them, which you can sort and filter by percentile. *Cruciality* is how often a shape stands next to doubtful shapes, *confidence* is how closely it matches the nearest loose shape, and *influence* is how many copies it stands for.
+- Shapes that are both uncertain and crucial come first. The list button in the toolbar opens a table of all of them, which you can sort and filter by percentile. *Cruciality* is how often a shape stands next to doubtful shapes, *confidence* is how closely it matches the nearest loose shape, and *influence* is how many copies it stands for.
 
 **Name the letters.** The loose shapes start without names, because the program does not know your script. Open `projects/mybook/library.html`, write a text file with one line per shape you know (number, tab, letter), and build again **into a new folder** with `--labels labels.tsv`. The numbers stay the same as long as the pages and settings do.
 
