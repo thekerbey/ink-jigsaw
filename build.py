@@ -8,6 +8,7 @@ from the ink. The ink is lifted off the page, every separate piece becomes an ou
 into symbols, and the symbols that are least certain and stand for the most copies come first in the game.
 """
 import argparse, collections, gzip, json, os, re, sys, xml.etree.ElementTree as ET
+import sqlite3
 import numpy as np
 from PIL import Image, ImageDraw, ImageOps
 from scipy.ndimage import gaussian_filter, gaussian_filter1d
@@ -142,6 +143,7 @@ def main():
     ap.add_argument('--alike', type=float, default=.66, help='overlap at which two pieces count as one symbol (0 to 1)')
     ap.add_argument('--widest', type=float, default=.75, help='widest loose shape, in line pitches; wider ones are taken for joined letters')
     ap.add_argument('--labels', help='tsv: symbol number, letter. see library.html in the project')
+    ap.add_argument('--crib', action='append', default=[], metavar='NAME=FILE', help='how an edition or another reader reads the ink. tsv: page image, line, place in line, reading. may be given several times')
     a = ap.parse_args()
     if os.path.exists(os.path.join(a.out, 'answers.sqlite')):
         sys.exit('This project already has answers. Build into a new folder, so that they keep matching their shapes.')
@@ -266,6 +268,36 @@ def main():
     open(os.path.join(a.out, 'shapes.json.gz'), 'wb').write(gzip.compress(raw, 9))
     every = [[k, str(k), len(M[k]), names.get(k, ''), A[face[k]]['w'], path(A[face[k]]['polys'])] for k in order]
     open(os.path.join(a.out, 'symbols.json.gz'), 'wb').write(gzip.compress(json.dumps(every, ensure_ascii=False, separators=(',', ':')).encode(), 9))
+    # every copy of every symbol, with its place on the page. the copy that stands for a symbol carries the number of the symbol
+    f = os.path.join(a.out, 'copies.sqlite')
+    if os.path.exists(f):
+        os.remove(f)
+    c = sqlite3.connect(f)
+    c.execute('create table copy(id integer primary key, sym integer, side text, line text, k integer, n integer, x real, base real, pitch real, w integer, d text)')
+    c.execute('create table crib(id integer, who text, reading text)')
+    c.execute('create table about(name text, value text)')
+    last, number = collections.Counter((z['page'], z['line']) for z in A), {}
+    for i, z in enumerate(A):
+        k = int(who[i])
+        number[z['page'], z['line'], z['place']] = j = k if face[k] == i else 1_000_000 + i
+        c.execute('insert into copy values(?,?,?,?,?,?,?,?,?,?,?)', (j, k, z['page'], f"{os.path.splitext(z['page'])[0]}.{z['line']}", z['place'], last[z['page'], z['line']], z['box'][0], z['base'] - LOW * z['pitch'] / 100, z['pitch'], z['w'], path(z['polys'])))
+    cribs = []
+    for s in a.crib:
+        name, _, src = s.partition('=')
+        n = 0
+        for r in open(src, encoding='utf8'):
+            r = r.rstrip('\n').split('\t')
+            if len(r) > 3 and r[1].isdigit() and r[2].isdigit() and (r[0], int(r[1]), int(r[2])) in number:
+                c.execute('insert into crib values(?,?,?)', (number[r[0], int(r[1]), int(r[2])], name, r[3]))
+                n += 1
+        cribs.append([name, n])
+    c.execute('insert into about values(?,?)', ('cribs', json.dumps(sorted(cribs, key=lambda z: -z[1]), ensure_ascii=False)))
+    c.execute('insert into about values(?,?)', ('cut', '.72'))
+    for q in ('bysym on copy(sym)', 'byline on copy(line)', 'bycopy on crib(id)'):
+        c.execute('create index ' + q)
+    c.commit()
+    c.close()
+    open(os.path.join(a.out, 'pages.txt'), 'w', encoding='utf8').write(os.path.abspath(a.pages))
     json.dump(meta, open(os.path.join(a.out, 'meta.json'), 'w', encoding='utf8'), ensure_ascii=False)
     with open(os.path.join(a.out, 'library.html'), 'w', encoding='utf8') as h:
         h.write('<!DOCTYPE html><meta charset="utf-8"><title>Loose shapes</title><style>body{font:14px system-ui;margin:20px}div{display:inline-block;width:92px;margin:5px;text-align:center}svg{height:74px;width:100%}</style><p>Every loose shape, with its symbol number and how many copies it stands for. To name them, write a file with lines of <b>number, tab, letter</b> and build again with --labels.</p>'

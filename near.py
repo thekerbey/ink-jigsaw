@@ -73,7 +73,10 @@ class Shapes(dict):
         self.a = alphabet
 
     def __missing__(self, i):
-        self[i] = ''.join('M' + 'L'.join(f'{x:g} {y:g}' for x, y in p) + 'Z' for p in absolute(self.a.rows[self.a.at[i]][5]))
+        n = self.a.find(i)
+        if n is None:
+            raise KeyError(i)
+        self[i] = ''.join('M' + 'L'.join(f'{x:g} {y:g}' for x, y in p) + 'Z' for p in absolute(self.a.rows[n][5]))
         return self[i]
 
 
@@ -82,7 +85,7 @@ class Alphabet:
         """path: symbols.json.gz, rows of id, name, copies, letter or nothing, width, outline; the commonest first"""
         raw = open(path, 'rb').read() if rows is None else json.dumps(rows).encode()
         self.rows = json.loads(gzip.decompress(raw)) if rows is None else rows
-        self.at = {r[0]: n for n, r in enumerate(self.rows)}
+        self.at, self.first, self.shown = {r[0]: n for n, r in enumerate(self.rows)}, len(self.rows), set()
         self.lock, self.kept = threading.Lock(), collections.OrderedDict()
         key, f = hashlib.sha256(raw + open(__file__, 'rb').read()).hexdigest()[:16], path + '.npz'
         if os.path.exists(f):
@@ -111,6 +114,48 @@ class Alphabet:
         self.size = np.sum(count(self.P), 1, dtype=np.int32)
         self.let = np.array([r[3] or f'#{r[0]}' for r in self.rows], object)
         self.named = np.array([bool(r[3]) for r in self.rows])
+
+    # symbols that come from the drawings of the player stand after those of the book; one whose drawing was changed is no longer shown
+    def off(self, n):
+        return n >= self.first and self.rows[n][0] not in self.shown
+
+    lost = None                                             # finds again a symbol that came from an earlier drawing
+
+    def find(self, i):
+        if i not in self.at and self.lost:
+            self.lost(i)
+        return self.at.get(i)
+
+    def show(self, ids):
+        with self.lock:
+            self.shown = set(ids)
+            self.kept.clear()
+
+    def like(self, P):
+        a, c = picture(P)
+        p, f = np.packbits(a.reshape(-1)), form(a[None], [c])[0]
+        return p, f, .55 * self.over(p) + .45 * self.akin(f)
+
+    def nearest(self, P):
+        v = self.like(P)[2]
+        v[[n for n in range(self.first, len(v)) if self.off(n)]] = -1
+        n = int(v.argmax())
+        return self.rows[n][0], float(v[n])
+
+    def add(self, row, P, seen=True):
+        with self.lock:
+            if row[0] in self.at:
+                return row[0]
+            p, f, v = self.like(P)
+            n, heads = len(self.rows), np.unique(self.who)
+            h = int(heads[v[heads].argmax()])
+            self.P, self.F, self.who = np.vstack([self.P, p]), np.vstack([self.F, f]), np.append(self.who, h if v[h] >= ALIKE else n)
+            self.rows, self.at[row[0]] = self.rows + [row], n
+            self.sizes()
+            if seen:
+                self.shown.add(row[0])
+            self.kept.clear()
+            return row[0]
 
     def over(self, p):
         both = np.sum(count(self.P & p), 1, dtype=np.int32)
@@ -143,6 +188,8 @@ class Alphabet:
         s = self.score(refs)
         fam = collections.defaultdict(list)
         for n in np.argsort(-s, kind='stable'):
+            if self.off(int(n)):
+                continue
             fam[int(self.who[n])].append(int(n))
         o = sorted(fam.items(), key=lambda z: -float(s[z[1][:2]].mean()))
         with self.lock:
@@ -154,10 +201,10 @@ class Alphabet:
     def ask(self, q):
         """what the page asks for: symbols by number, more of one family, or the next families"""
         if 'ids' in q:
-            return dict(symbols=[self.rows[self.at[int(i)]] for i in q['ids'][:500] if int(i) in self.at])
+            return dict(symbols=[self.rows[n] for n in (self.find(int(i)) for i in q['ids'][:500]) if n is not None])
         o = self.order(q['refs'])
         if 'row' in q:
             L, a = o[int(q['row'])][1], int(q['at'])
             return dict(symbols=[self.rows[n] for n in L[a:a + 40]])
         a = int(q.get('from', 0))
-        return dict(rows=len(o), symbols=len(self.rows), next=[dict(row=n, head=self.rows[h], size=len(L), first=[self.rows[z] for z in L[:12]]) for n, (h, L) in enumerate(o[a:a + 14], a)])
+        return dict(rows=len(o), symbols=self.first + len(self.shown), next=[dict(row=n, head=self.rows[h], size=len(L), first=[self.rows[z] for z in L[:12]]) for n, (h, L) in enumerate(o[a:a + 14], a)])

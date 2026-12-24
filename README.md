@@ -50,6 +50,9 @@ python server.py projects/mybook --open
 - Around each loose shape: **✓** looks like this: it moves to the Yes box and more like it come up; **✗** not this one; **−** clear out its lookalikes; **+** mark it, then press **Group** to fold several into one and shorten the list.
 - **Group**, with nothing marked, joins pieces and drawings on the ink that belong together.
 - **All symbols** (the four squares): every symbol the book itself gives, those that stand only once as well. No letters are assumed: symbols that look alike share a row, the nearest first. Nearness counts overlap, form (spread, slant, skewness, kurtosis, size, place on the line) and how often the guesses waver between two letters over the whole book. The same measure brings lookalikes to the front once a shape is laid on the ink.
+- **The page of a symbol:** tap a symbol to see it large, with a bar for all, for each crib (an edition or another reader; the one that says most first) and for you. A bar opens the copies on the page; a copy shows its place, its outline and how each crib reads it, and work can start from there. Cribs are only shown, never changed.
+- **Your drawings join the alphabet:** each goes to the symbol it is near enough to, or opens a new one.
+- **A:** type a letter next to the marker, or the whole shape in the top bar. Never needed. It is exported as `typed` and `typed_letter`.
 - **Not sure?** Put letters on top of each other, or draw one over the other. They are kept as alternatives that are all valid, and exported as `arrangements` with equal weight.
 - **Neighbours:** one shape is asked for, but the letters around it can be marked at the same time. Each mark is matched to the ink it lies on and exported in `neighbours.tsv`. If someone uses one colour for several letters, the export guesses from the spacing where one ends and the next begins. Marks where the program found no ink are listed in `not_seen.tsv`, because the player may have seen something it missed. Players can be wrong too: where two colours run on into each other, `maybe_one.tsv` notes that they may be one symbol, and the answer itself is left as it is. Every answer in `answers.jsonl` carries `readings`, the ways it can be taken, with weights that add up to 1; train with them as soft targets.
 - **Review** shows how your pieces and drawings will be read before you save: the ink each letter takes, the area a drawing points to, and ink that nothing has claimed. It turns slowly between what the player drew and how it was read (a border round each letter, with crosses through it), both on the picture and in black and white without it. Swipe to turn by hand; the two icons choose the picture or black and white.
@@ -86,3 +89,5 @@ Use the name that `tailscale serve` prints.
 ## Licence
 
 MIT, see [LICENSE](LICENSE).
+
+**Cribs.** `python build.py pages -o projects/mine --crib "Smith 1954=smith.tsv"` adds how somebody else reads the ink: a tsv with page image, line, place in line, reading. It may be given several times. Projects built before this keep working, without the pages of symbols.

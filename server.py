@@ -19,11 +19,12 @@ P = os.path.abspath(A.project)
 SHAPES = open(os.path.join(P, 'shapes.json.gz'), 'rb').read()
 META = json.load(open(os.path.join(P, 'meta.json'), encoding='utf8'))
 VER = hashlib.sha256(SHAPES).hexdigest()[:10]
+PAGES = open(os.path.join(P, 'pages.txt'), encoding='utf8').read().strip() if os.path.exists(os.path.join(P, 'pages.txt')) else ''
 DB, LOCK = os.path.join(P, 'answers.sqlite'), threading.Lock()
 HOSTS = {f'localhost:{A.port}', f'127.0.0.1:{A.port}', *A.allow}
 
 
-ONE = threading.Lock()
+ONE = threading.RLock()
 
 
 def alphabet(N={}):
@@ -39,13 +40,50 @@ def alphabet(N={}):
         return N['a']
 
 
+def book(N={}):
+    """every copy of every symbol (copies.py), if this book has them"""
+    with ONE:
+        if 'a' not in N:
+            f = os.path.join(P, 'copies.sqlite')
+            if not os.path.exists(f):
+                return None
+            from copies import Copies
+            import near, meant
+            N['a'] = Copies(f, PAGES, near, meant, alphabet(), latest, answer)
+        return N['a']
+
+
+def answer(n):
+    c = db()
+    r = c.execute('select id, answer from answers where n=?', (n,)).fetchone()
+    c.close()
+    return (r[0], json.loads(r[1])) if r else None
+
+
+def latest():
+    """the last answer to every shape: [(number, shape, answer)]"""
+    c = db()
+    r = c.execute('select n, id, answer from answers where n in (select max(n) from answers where (? or coalesce(json_extract(answer,\'$.practice\'),0)=0) group by id) order by n', (practice(),)).fetchall()
+    c.close()
+    return [(n, i, json.loads(a)) for n, i, a in r if a != 'null' and json.loads(a).get('how') not in ('skipped', 'cleared')]
+
+
 def shape(i, N={}):
     """full outlines for Review; read at the first use"""
     if not N:
         from near import Shapes
         J = json.loads(gzip.decompress(SHAPES))
         N.update(ink={s[0]: s[3] for s in J['shapes']}, lib=Shapes({k: l[2] for k, l in zip(J['ids'], J['lib'])}, alphabet()))
+    if i not in N['ink']:                                    # any other copy of the book
+        N['ink'][i] = book().row(i)['d']
     return N['ink'][i], N['lib'], [(j, p) for j, _, p in around(i)]
+
+
+def symbol(q):
+    if book():
+        return book().symbol(q)
+    a, s = alphabet(), int(q['sym'])                         # no copies known: the symbol alone
+    return dict(symbol=a.rows[a.at[s]], sources=[dict(who=w, copies=0, said=[]) for w in ('All', 'You')], total=0, copies=[], window=[60, -112, 120, 194])
 
 
 def around(i, N={}):
@@ -53,6 +91,8 @@ def around(i, N={}):
     if not N:
         f = os.path.join(P, 'around.json.gz')
         N.update(json.loads(gzip.decompress(open(f, 'rb').read())) if os.path.exists(f) else {'none': []})
+    if str(i) not in N and book():
+        N[str(i)] = book().around(i)
     return N.get(str(i), [])
 
 
@@ -100,10 +140,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             f = os.path.join(P, 'photos', m[1] + '.webp')
             if os.path.exists(f):
                 return self.out(open(f, 'rb').read(), 'image/webp', keep=True)
+            i = int(m[1].rstrip('w'))
+            r = book() and book().row(i)
+            b = r and book().photo(i, (-95, -120, r['w'] + 190, 215), 2.4)
+            if b:
+                return self.out(b, 'image/webp', keep=True)
         if p.startswith('/around/') and p[8:].isdigit():
             with LOCK:
                 b = json.dumps([q[2] for q in around(int(p[8:]))]).encode()
             return self.out(gzip.compress(b), packed=True)
+        m = re.fullmatch(r'/(copy|work)/(\d+)(\.webp)?', p)
+        if m and book():
+            if m[1] == 'copy':
+                b = book().photo(int(m[2]))
+                return self.out(b, 'image/webp', keep=True) if b else self.out(b'not here', 'text/plain', 404)
+            b = book().shape(int(m[2]))
+            return self.out(gzip.compress(json.dumps(b, ensure_ascii=False).encode()), packed=True) if b else self.out(b'{}', code=404)
         if p == '/history':                               # every commit, newest first
             with LOCK:
                 c = db()
@@ -120,11 +172,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         n = int(self.headers.get('Content-Length') or 0)
-        if not self.ours() or self.path not in ('/save', '/review', '/near') or not 0 < n < 2_000_000 or 'json' not in self.headers.get('Content-Type', ''):
+        if not self.ours() or self.path not in ('/save', '/review', '/near', '/symbol') or not 0 < n < 2_000_000 or 'json' not in self.headers.get('Content-Type', ''):
             return self.out(b'{}', code=403)
         body = self.rfile.read(n)
+        if self.path == '/symbol':                               # one symbol: its copies, what the cribs read, what the player did
+            try:
+                return self.out(gzip.compress(json.dumps(symbol(json.loads(body)), ensure_ascii=False, separators=(',', ':')).encode(), 5), packed=True)
+            except Exception as e:
+                return self.out(json.dumps({'error': type(e).__name__}).encode(), code=400)
         if self.path == '/near':                                 # the symbols of the book, the nearest first
             try:
+                if book():
+                    book().own()                                 # the drawings of the player are part of the alphabet
                 return self.out(gzip.compress(json.dumps(alphabet().ask(json.loads(body)), ensure_ascii=False, separators=(',', ':')).encode(), 5), packed=True)
             except Exception as e:
                 return self.out(json.dumps({'error': type(e).__name__}).encode(), code=400)
@@ -143,7 +202,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             a.pop('practice', None)
             if practice():
                 a['practice'] = 1
-            m, how = META[str(i)], str(a['how'])
+            m, how = META.get(str(i)) or book().meta(i), str(a['how'])
             if how in ('draft', 'unfinished'):
                 raise ValueError
         except Exception:

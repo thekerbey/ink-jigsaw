@@ -35,6 +35,20 @@ def mask(P, w, s=.64, top=-105, h=128, pad=0):
     return a
 
 
+class Any(dict):
+    """shapes that come with the game, and any other copy of the book that somebody worked on"""
+    def __init__(self, given, find):
+        super().__init__(given)
+        self.find = find
+
+    def __missing__(self, i):
+        v = self.find(i)
+        if v is None:
+            raise KeyError(i)
+        self[i] = v
+        return v
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
@@ -42,7 +56,7 @@ def main():
     J = json.loads(gzip.decompress(open(os.path.join(here, 'shapes.json.gz'), 'rb').read()))
     M = json.load(open(os.path.join(here, 'meta.json'), encoding='utf8'))
     LIB = {i: l for i, l in zip(J['ids'], J['lib'])}
-    f = os.path.join(P, 'symbols.json.gz')                # shapes may also come from the whole alphabet of the book
+    f = os.path.join(here, 'symbols.json.gz')                # shapes may also come from the whole alphabet of the book
     for r in json.loads(gzip.decompress(open(f, 'rb').read())) if os.path.exists(f) else []:
         LIB.setdefault(r[0], r[3:6])
     INK = {s[0]: s for s in J['shapes']}
@@ -51,6 +65,18 @@ def main():
     NEAR = json.loads(gzip.decompress(open(f, 'rb').read())) if os.path.exists(f) else {}
     NB, UN, ONCE, TRUST = [], [], [], []
     c = sqlite3.connect(os.path.join(here, 'answers.sqlite'))
+    f = os.path.join(here, 'copies.sqlite')
+    if os.path.exists(f):                                 # work may have started from any copy of a symbol
+        import near
+        import meant as meant_
+        from copies import Copies
+        at_ = lambda n: (lambda r: r and (r[0], json.loads(r[1])))(c.execute('select id, answer from answers where n=?', (n,)).fetchone())
+        book = Copies(f, '', near, meant_, answer=at_)
+        r_ = lambda i: book.row(i)
+        INK = Any(INK, lambda i: (lambda r: r and [i, 1, r['w'], r['d']])(r_(i)))
+        M = Any(M, lambda i: (lambda m, r: m and dict(m, box=[r['x'], r['base'] - r['pitch'], r['x'] + r['w'] * r['pitch'] / 100, r['base'] + r['pitch']]))(book.meta(int(i)), r_(int(i))))
+        NEAR = Any(NEAR, lambda i: book.around(int(i)))
+        LIB = Any(LIB, lambda i: (lambda z: z and [z[1], round(max(x for u in z[0] for x, _ in u)), book.write(z[0])])(book.was_drawn(i)))
     R = c.execute("select id, at, how, answer from answers where n in (select max(n) from answers where coalesce(json_extract(answer,'$.practice'),0)=0 group by id) and how not in ('skipped', 'cleared') order by n").fetchall()
     O = os.path.join(here, 'training')
     os.makedirs(os.path.join(O, 'line-images'), exist_ok=True)
@@ -62,8 +88,8 @@ def main():
         a, m = json.loads(ans), M[str(i)]
         t, x0 = m['line_pitch'] / 100, m['box'][0]
         # marks may lie on the neighbours too. each goes to the ink it lies on; only those on the shape itself answer for the shape
-        ink_, around = points(INK[i][3]), [(j, points(p)) for j, _, p in NEAR.get(str(i), [])]
-        ln, lines = {j: l for j, l, _ in NEAR.get(str(i), [])}, [d['strokes'] for d in a.get('drawings', [])]
+        ink_, around = points(INK[i][3]), [(j, points(p)) for j, _, p in (NEAR[str(i)] if str(i) in NEAR or hasattr(NEAR, 'find') else [])]
+        ln, lines = {j: l for j, l, _ in (NEAR[str(i)] if str(i) in NEAR or hasattr(NEAR, 'find') else [])}, [d['strokes'] for d in a.get('drawings', [])]
         everything, parts = scene(lines, ink_, around)
         S = symbols_in(lines, ink_, around, {n for n, g in enumerate(a.get('drawings', [])) if g.get('ok')})                # one colour may hold several symbols
         for n, l in enumerate(lines, 1):
@@ -116,8 +142,9 @@ def main():
             MK += [[kind, i, z.get('at', at), m['page'], m['line'], m['place_in_line'], z['i'], LIB[z['i']][0], z.get('fit'), ''] for z in a.get(key, [])]
         for n, g in enumerate(a.get('folded', []), 1):
             MK += [['folded', i, g['at'], m['page'], m['line'], m['place_in_line'], z['i'], LIB[z['i']][0], '', n] for z in g['shapes']]
-        rows.append(dict(id=i, date=at, result=how, letters=letters, **{k: v for k, v in m.items() if k != 'all_copies'}, pieces=pc, drawings=drawings, readings=ways, arrangements=arr, groups=a.get('groups', []), not_these=a.get('not_these', []), similar_to=a.get('similar_to', []), less_like=a.get('less_like', []), folded=a.get('folded', []), ink_covered_percent=a.get('covered'), all_copies=m['all_copies']))
-        if how == 'pieces' and pc and len(W) == 1 and all(p['letter'] for p in pc):
+        letters = a.get('text') or letters               # typed by somebody who knows it
+        rows.append(dict(id=i, date=at, result=how, letters=letters, typed=a.get('text', ''), **{k: v for k, v in m.items() if k != 'all_copies'}, pieces=pc, drawings=drawings, readings=ways, arrangements=arr, groups=a.get('groups', []), not_these=a.get('not_these', []), similar_to=a.get('similar_to', []), less_like=a.get('less_like', []), folded=a.get('folded', []), ink_covered_percent=a.get('covered'), all_copies=m['all_copies']))
+        if a.get('text') or how == 'pieces' and pc and len(W) == 1 and all(p['letter'] for p in pc):
             f = os.path.join(O, 'line-images', str(i))
             Image.fromarray(np.where(ink, 0, 255).astype(np.uint8)).save(f + '.png')
             open(f + '.gt.txt', 'w', encoding='utf8').write(letters)
