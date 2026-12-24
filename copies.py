@@ -346,6 +346,10 @@ class Copies:
             V[name] = np.array([np.nan if i not in v or v[i][k] is None else v[i][k] for i in ids], float)
         w = self.spread or {}
         V['variance'] = np.array([w.get(i, np.nan) for i in ids], float)
+        r = self.row(q['me']) if q.get('me') is not None else None
+        if r:                                                 # like the ink of this shape itself
+            a, c = self.near.picture(self.near.absolute(r['d']))
+            refs = [dict(m=base64.b64encode(np.packbits(a.reshape(-1)).tobytes()).decode(), cy=c, w=1, v={})]
         near_ = A.score(refs)
         V['similarity'] = np.clip(near_, 0, 1).astype(float)
         on = np.ones(len(ids), bool)
@@ -368,6 +372,82 @@ class Copies:
         at = max(0, int(q.get('at', 0)))
         top = {k: float(np.nanmax(x[on])) if (on & ~np.isnan(x)).any() else 1. for k, x in V.items()}
         return dict(total=len(L), top=top, rows=[[A.view(A.rows[n]), {k: None if np.isnan(x[n]) else round(float(x[n]), 4) for k, x in V.items()}] for n in map(int, L[at:at + 40])])
+
+    def film(self, k):
+        """real cases of this book that show what a measure is: symbols with much and with little of it, their copies, and a piece of a real page"""
+        if not hasattr(self, 'films'):
+            self.films = {}
+        if k in self.films:
+            return self.films[k]
+        A, v, w = self.A, self.scales(), self.spread or {}
+        n_ = dict(self.ask('select sym, count(*) from copy group by sym'))
+        class Z: pass
+        L = []
+        for r in A.rows[:A.first]:
+            if r[2] and n_.get(r[0]) and r[0] in v:
+                q = np.concatenate([np.array(p) for p in self.near.absolute(r[5])])
+                z = Z()
+                z.s, z.n, z.row = r[0], n_[r[0]], [*r[:2], n_[r[0]], *r[3:]]
+                z.conf, z.cru, z.inf, z.oth = v[r[0]][0], v[r[0]][1], v[r[0]][2], json.loads(v[r[0]][3] or '[]')
+                z.big = 26 <= np.ptp(q[:, 0]) <= 95 and 28 <= np.ptp(q[:, 1]) <= 110
+                z.var = w.get(r[0])
+                L.append(z)
+        B = [z for z in L if z.big] or L
+        often = lambda m, X=B: [z for z in X if z.n >= m] or [z for z in X if z.n >= 5] or X
+        doubt = None
+        f = os.path.join(os.path.dirname(os.path.abspath(self.db)), 'doubt.npy')
+        if os.path.exists(f):
+            doubt = np.load(f)
+        def case(z, m=14, by=None):
+            C = self.ask('select id, line, side, w, d from copy where sym=? and x is not null order by id', (z.s,))
+            u = {c[0]: float(doubt[c[0]]) for c in C if doubt is not None and c[0] < len(doubt) and doubt[c[0]] == doubt[c[0]]}
+            if by == 'doubt' and u:
+                C = sorted((c for c in C if c[0] in u), key=lambda c: -u[c[0]])[:m]
+            else:
+                C = [C[i] for i in np.unique(np.linspace(0, len(C) - 1, min(m, len(C))).astype(int))]
+            return dict(row=z.row, confidence=z.conf, cruciality=z.cru, influence=z.inf, variance=z.var, others=z.oth[:3], pages=self.ask('select count(distinct side) from copy where sym=?', (z.s,))[0][0],
+                        copies=[dict(id=i, line=l, side=s, w=wd, d=d, doubt=round(u[i], 3) if i in u else None) for i, l, s, wd, d in C])
+        o = {}
+        if k == 'confidence':
+            o['high'] = case(max(often(12, [z for z in B if z.row[3]] or B), key=lambda z: (round(z.conf, 2), z.n)))
+            o['low'] = case(min(often(5, [z for z in B if len(z.oth) > 1] or B), key=lambda z: z.conf))
+        elif k == 'variance':
+            X = [z for z in often(12) if z.var is not None]
+            if X:
+                o['low'] = case(min(X, key=lambda z: z.var), 12)
+                o['high'] = case(max([z for z in X if z.conf >= .97 and z.row[3]] or X, key=lambda z: z.var), 12)
+        elif k in ('used', 'pages'):
+            o['high'] = case(max(B, key=lambda z: z.n), 40)
+            o['low'] = case(max([z for z in B if z.n == 1] or [min(B, key=lambda z: z.n)], key=lambda z: z.conf))
+        elif k == 'cruciality':
+            t = max(B, key=lambda z: z.cru or 0)
+            o['high'] = case(t, 9, 'doubt')
+            o['low'] = case(min([z for z in B if z.n >= max(5, t.n / 12)], key=lambda z: (z.cru or 0) / z.n), 9)
+        elif k == 'influence':
+            X = [z for z in B if z.inf is not None]
+            t = max(X, key=lambda z: z.inf) if X else max(B, key=lambda z: z.n)
+            o['high'] = dict(case(t, 6), page=self.piece(t.s))
+            if X:
+                o['low'] = case(min(often(12, X), key=lambda z: z.inf), 6)
+        if k != 'variance' or self.spread is not None:
+            self.films[k] = o
+        return o
+
+    def piece(self, s):
+        """a piece of a real page where a symbol stands thickly: the outlines of its ink, those of the symbol apart from the others"""
+        side = self.ask('select side from copy where sym=? and x is not null group by side order by count(*) desc limit 1', (s,))[0][0]
+        L = self.ask('select id, sym, x, base, pitch, w, d from copy where side=? and x is not null', (side,))
+        p = float(np.median([z[4] for z in L]))
+        H, W = 6 * p, 6 * p * 320 / 190
+        M = [(z[2], z[3]) for z in L if z[1] == s]
+        cx, cy = max(M, key=lambda c: sum(1 for m in M if abs(m[0] - c[0]) < W / 2 and abs(m[1] - c[1]) < H / 2))
+        k, out = 190 / H, [[], []]
+        for i, y, x, b, q, w, d in L:
+            X, Y = (x - cx) * k + 160, (b - cy) * k + 95
+            if -20 < X < 330 and -20 < Y < 210:
+                f = q / 100 * k
+                out[y == s].append(''.join('M' + 'L'.join(f'{a * f + X:.1f} {c * f + Y:.1f}' for a, c in P) + 'Z' for P in self.near.absolute(d) if len(P) > 2))
+        return dict(side=side, rest=''.join(out[0]), mine=out[1])
 
     def stats(self, s):
         """the measures of one symbol, each with the share of like symbols that lie below it, and its neighbours in the text and in shape"""

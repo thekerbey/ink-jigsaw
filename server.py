@@ -218,7 +218,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 q = json.loads(body)
                 if book():
                     book().own()                                 # the drawings of the player are part of the alphabet
-                return self.out(gzip.compress(json.dumps(book().table(q['table'], q.get('refs') or []) if 'table' in q else alphabet().ask(q), ensure_ascii=False, separators=(',', ':')).encode(), 5), packed=True)
+                return self.out(gzip.compress(json.dumps(book().film(str(q['film'])) if 'film' in q else book().table(q['table'], q.get('refs') or []) if 'table' in q else alphabet().ask(q), ensure_ascii=False, separators=(',', ':')).encode(), 5), packed=True)
             except Exception as e:
                 return self.out(json.dumps({'error': type(e).__name__}).encode(), code=400)
         if self.path == '/review':                               # shows how a drawing will be read; keeps nothing
