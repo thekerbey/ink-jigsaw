@@ -73,7 +73,7 @@ Use the name that `tailscale serve` prints.
 
 ## Good to know
 
-- The percentages say how much of a loose shape lies on the ink at its best place. They do not say that the letter is right.
+- No scores are shown while playing, so that they do not sway the reader. The builder's own fit for each marked shape is only written into the training files.
 - Page images may be under copyright or a library's terms. `projects/` is kept out of git, so your pages and answers are not uploaded by accident.
 - The builder is young. It has been tried on the invented demo pages; the game itself was first made for a 14th-century Hebrew-script manuscript, with shapes prepared by other tools.
 
