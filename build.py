@@ -293,7 +293,7 @@ def main():
         cribs.append([name, n])
     c.execute('insert into about values(?,?)', ('cribs', json.dumps(sorted(cribs, key=lambda z: -z[1]), ensure_ascii=False)))
     c.execute('insert into about values(?,?)', ('cut', '.72'))
-    for q in ('bysym on copy(sym)', 'byline on copy(line)', 'bycopy on crib(id)'):
+    for q in ('bysym on copy(sym)', 'byline on copy(line)', 'byside on copy(side, base)', 'bycopy on crib(id)'):
         c.execute('create index ' + q)
     c.commit()
     c.close()

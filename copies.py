@@ -32,7 +32,7 @@ def borders(a):
 
 
 class Copies:
-    def __init__(self, db, pages, near, meant, alphabet=None, answers=None, answer=None):
+    def __init__(self, db, pages, near, meant, alphabet=None, answers=None, answer=None, master=None):
         """answers: gives [(number, shape, answer), ...], the latest of every shape; answer: gives (shape, answer) for a number; near, meant: the two modules"""
         self.db, self.pages, self.A, self.answers, self.near, self.meant, self.answer = db, pages, alphabet, answers, near, meant, answer
         if alphabet:
@@ -40,7 +40,10 @@ class Copies:
         self.lock, self.open, self.seen, self.mine = threading.RLock(), collections.OrderedDict(), None, []
         a = dict(self.ask('select name, value from about'))
         self.cribs, self.cut = json.loads(a.get('cribs', '[]')), float(a.get('cut', .7))
-        self.drawn = {}
+        self.drawn, self.M = {}, None
+        if master:
+            from master import Master
+            self.M = Master(master, self, borders)
 
     def ask(self, q, v=()):
         c = sqlite3.connect(f'file:{self.db}?mode=ro', uri=True, timeout=20)
@@ -50,8 +53,36 @@ class Copies:
             c.close()
 
     def row(self, i):
+        """a copy as it stands now, with the corrections of master mode"""
+        if self.M and int(i) in self.M.rows:
+            return self.M.rows[int(i)]
+        return self.first(i)
+
+    def first(self, i):
+        """a copy as the computer took it from the page"""
         r = self.ask('select id, sym, side, line, k, n, x, base, pitch, w, d from copy where id=?', (int(i),))
         return dict(zip('id sym side line k n x base pitch w d'.split(), r[0])) if r else None
+
+    def lines(self, r):
+        """the lines above and below a copy: name, and how far away their writing line is, 100 to a line pitch"""
+        o = dict(above=(None, -100.), below=(None, 100.))
+        if r['base'] is None:
+            return o
+        by = collections.defaultdict(list)
+        for l, x, b in self.ask('select line, x, base from copy where side=? and base between ? and ? and x between ? and ? and line<>?',
+                                (r['side'], r['base'] - 1.9 * r['pitch'], r['base'] + 1.9 * r['pitch'], r['x'] - 4 * r['pitch'], r['x'] + 4 * r['pitch'], r['line'])):
+            by[l].append(b)
+        for l, v in by.items():
+            dy = (float(np.median(v)) - r['base']) * 100 / r['pitch']
+            k = 'above' if dy < 0 else 'below'
+            if 45 < abs(dy) and (o[k][0] is None or abs(dy) < abs(o[k][1])):
+                o[k] = l, round(dy, 1)
+        return o
+
+    def changed(self):
+        """after a correction: what drawings stand for is worked out again"""
+        with self.lock:
+            self.drawn, self.seen = {}, None
 
     # ---- the photograph
     def page(self, s):
@@ -69,28 +100,33 @@ class Copies:
         r = self.row(i)
         if not r or r['x'] is None:
             return None
-        x, y, w, h = box or (-LEFT, TOP, r['w'] + WIDE, HIGH)
-        s = r['pitch'] / 100
-        a = r['x'] + x * s, r['base'] + y * s, r['x'] + (x + w) * s, r['base'] + (y + h) * s
-        im = self.page(r['side']).transform((round(w * dots), round(h * dots)), Image.EXTENT, a, Image.BICUBIC, fillcolor=(236, 233, 226))
         b = io.BytesIO()
-        im.save(b, 'WEBP', quality=62)
+        self.look(r, box or (-LEFT, TOP, r['w'] + WIDE, HIGH), dots).save(b, 'WEBP', quality=62)
         return b.getvalue()
 
-    def around(self, i):
+    def look(self, r, box, dots):
+        x, y, w, h = box
+        s = r['pitch'] / 100
+        a = r['x'] + x * s, r['base'] + y * s, r['x'] + (x + w) * s, r['base'] + (y + h) * s
+        return self.page(r['side']).transform((round(w * dots), round(h * dots)), Image.EXTENT, a, Image.BICUBIC, fillcolor=(236, 233, 226))
+
+    def around(self, i, top=-120, low=95):
         """the other ink in the window of a copy"""
         r, o = self.row(i), []
         if not r or r['x'] is None:
             return o
         s = 100 / r['pitch']
-        for j, l, x, b, p, w, d in self.ask('select id, line, x, base, pitch, w, d from copy where side=? and id<>? and base between ? and ? and x between ? and ?',
-                                            (r['side'], r['id'], r['base'] - 1.8 * r['pitch'], r['base'] + 1.8 * r['pitch'], r['x'] - 5 * r['pitch'], r['x'] + (r['w'] / 100 + 1) * r['pitch'])):
+        L = self.ask('select id, line, x, base, pitch, w, d from copy where side=? and id<>? and base between ? and ? and x between ? and ?',
+                     (r['side'], r['id'], r['base'] - 2.6 * r['pitch'], r['base'] + 2.6 * r['pitch'], r['x'] - 5 * r['pitch'], r['x'] + (r['w'] / 100 + 1.2) * r['pitch']))
+        if self.M:
+            L = [z for z in L if z[0] not in self.M.fix] + [tuple(v[q] for q in ('id', 'line', 'x', 'base', 'pitch', 'w', 'd')) for v in self.M.rows.values() if v['side'] == r['side'] and v['id'] != r['id'] and v['base'] is not None]
+        for j, l, x, b, p, w, d in L:
             dx, dy = (x - r['x']) * s, (b - r['base']) * s
             if dx > r['w'] + 95 or dx + w < -95:
                 continue
             P = [[(u + dx, v + dy) for u, v in q] for q in self.near.absolute(d)]
             h = [v for q in P for _, v in q]
-            if h and max(h) > -120 and min(h) < 95:
+            if h and max(h) > top and min(h) < low:
                 o.append([j, l, self.write(P)])
         return o
 
@@ -142,7 +178,9 @@ class Copies:
                     except Exception:
                         self.drawn[n] = []
                 E += [(s, i, self.write(P), t, 'drawing') for s, P, t in self.drawn[n]]
-            self.A.show({s for s, _, _, _, how in E if how == 'drawing' and s < 0})
+            self.A.show({s for s, _, _, _, how in E if how == 'drawing' and s < 0} | {v['sym'] for v in (self.M.rows.values() if self.M else ()) if v['sym'] < 0})
+            if self.M:
+                self.M.count()
             self.seen, self.mine = key, E
             return E
 
@@ -151,10 +189,22 @@ class Copies:
         x0 = min(x for q in P for x, _ in q)
         P = [[(x - x0, y) for x, y in q] for q in P]
         s, v = self.A.nearest(P)
-        return s if v >= self.cut else self.A.add([-(n * 100 + k), 'yours', 1, t, round(max(x for q in P for x, _ in q)), self.write(P)], P)
+        j = -(n * 100 + k)
+        z = self.M and self.M.kept(j)
+        if z or v < self.cut:
+            P, t = z or (P, t)
+            if self.M and not z:
+                self.M.keep(j, P, t)
+            return self.A.add([j, 'yours', 1, t, round(max(x for q in P for x, _ in q)), self.write(P)], P)
+        return s
 
     def was_drawn(self, i):
         """the outline of a symbol that a drawing opened, from its number: polygons and typed letter"""
+        if int(i) <= -2_000_000_000:                         # opened by a correction
+            return self.M.was(i) if self.M else None
+        z = self.M and self.M.kept(int(i))                   # as it was when it was drawn, whatever became of the ink since
+        if z:
+            return z
         n, k = divmod(-int(i), 100)
         z = self.answer(n) if i < 0 and self.answer else None
         for q, P, t in self.outlines(*z) if z else ():
@@ -165,11 +215,13 @@ class Copies:
     def again(self, i):
         z = self.was_drawn(i)
         if z:
-            self.A.add([i, 'yours', 1, z[1], round(max(x for u in z[0] for x, _ in u)), self.write(z[0])], z[0], seen=False)
+            self.A.add([i, 'yours' if i > -2_000_000_000 else 'corrected', 1 if i > -2_000_000_000 else 0, z[1], round(max(x for u in z[0] for x, _ in u)), self.write(z[0])], z[0], seen=False)
 
     # ---- the page of one symbol
     def symbol(self, q):
         s, who, at = int(q['sym']), q.get('who', 'All'), int(q.get('at', 0))
+        if q.get('copy'):                                    # asked for by one of its copies, as the shapes of the wheel are
+            s = (self.row(s) or dict(sym=s))['sym']
         E = [e for e in self.own() if e[0] == s]
         R = self.ask('select r.id, r.who, r.reading from crib r join copy c on c.id=r.id where c.sym=?', (s,))
         read = collections.defaultdict(dict)
@@ -179,9 +231,21 @@ class Copies:
             if how == 'ink' and a:
                 read[i]['You'] = a
         copies = self.ask('select id, line, k, w, d, x is not null from copy where sym=?', (s,))
+        if self.M:                                            # as the corrections of master mode leave it
+            copies = [z for z in copies if z[0] not in self.M.fix]
+            for v in self.M.rows.values():
+                if v['sym'] == s:
+                    copies.append((v['id'], v['line'], v['k'], v['w'], v['d'], v['x'] is not None))
+                    for w, a in self.ask('select who, reading from crib where id=?', (v['id'],)):
+                        read[v['id']][w] = a
+                    if v.get('reading'):
+                        read[v['id']]['Reference'] = v['reading']
+            left = {z[0] for z in copies}
+            for i in [i for i in read if i not in left and 'You' not in read[i]]:
+                del read[i]
         count = lambda z: collections.Counter(z).most_common(8)
         src = [dict(who='All', copies=len(copies), said=count([a for d in read.values() for a in d.values()] + [e[3] for e in E if e[4] != 'ink' and e[3]]))]
-        for w, _ in self.cribs:
+        for w, _ in ([('Reference', 0)] if any('Reference' in d for d in read.values()) else []) + self.cribs:
             v = [d[w] for d in read.values() if w in d]
             src.append(dict(who=w, copies=len(v), said=count(v)))
         src.append(dict(who='You', copies=len(E), said=count([e[3] for e in E if e[3]])))
@@ -189,7 +253,7 @@ class Copies:
             L = []
             for _, i, d, a, how in E:
                 r = self.row(i)
-                L.append(dict(id=i, line=r['line'], k=r['k'], w=r['w'], d=r['d'], over=d, how=how, photo=r['x'] is not None, read={'You': a} if a else {}))
+                L.append(dict(id=i, gone=bool(self.M and i in self.M.gone), line=r['line'], k=r['k'], w=r['w'], d=r['d'], over=d, how=how, photo=r['x'] is not None, read={'You': a} if a else {}))
         else:
             c = [z for z in copies if who == 'All' or who in read.get(z[0], {})]
             c.sort(key=lambda z: (-len(read.get(z[0], {})), z[0]))
@@ -219,7 +283,7 @@ class Copies:
             if len(rows) == 24:
                 break
         return dict(shape=[r['id'], self.A.rows[n][2] if n is not None else 1, r['w'], r['d'], p, [-95, -120, r['w'] + 190, 215], [None, None, None], (self.A.rows[n][1] if n is not None else '') or ''],
-                    symbols=rows, line=r['line'], place=r['k'])
+                    symbols=rows, line=r['line'], place=r['k'], first=(self.first(i) or r)['d'], gone=bool(self.M and i in self.M.gone))
 
     def meta(self, i):
         r = self.row(i)

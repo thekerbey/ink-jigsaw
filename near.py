@@ -117,7 +117,20 @@ class Alphabet:
 
     # symbols that come from the drawings of the player stand after those of the book; one whose drawing was changed is no longer shown
     def off(self, n):
-        return n >= self.first and self.rows[n][0] not in self.shown
+        return n in self.empty or n >= self.first and self.rows[n][0] not in self.shown and self.rows[n][1] != 'corrected'
+
+    empty, base = set(), None
+
+    def recount(self, change):
+        """copies after the corrections of master mode: {symbol: more or fewer}. a symbol without any copy left is not shown"""
+        with self.lock:
+            for n, c in (self.base or {}).items():
+                self.rows[n][2] = c
+            self.base = {self.at[s]: self.rows[self.at[s]][2] for s in change if s in self.at}
+            for n in self.base:
+                self.rows[n][2] += change[self.rows[n][0]]
+            self.empty = {n for n in range(self.first, len(self.rows)) if self.rows[n][1] == 'corrected' and self.rows[n][2] < 1} | {n for n in self.base if self.rows[n][2] < 1 and self.rows[n][1] != 'yours'}
+            self.kept.clear()
 
     lost = None                                             # finds again a symbol that came from an earlier drawing
 
@@ -138,13 +151,14 @@ class Alphabet:
 
     def nearest(self, P):
         v = self.like(P)[2]
-        v[[n for n in range(self.first, len(v)) if self.off(n)]] = -1
+        v[[n for n in {*range(self.first, len(v)), *self.empty} if self.off(n)]] = -1
         n = int(v.argmax())
         return self.rows[n][0], float(v[n])
 
     def add(self, row, P, seen=True):
         with self.lock:
             if row[0] in self.at:
+                self.empty.discard(self.at[row[0]])
                 return row[0]
             p, f, v = self.like(P)
             n, heads = len(self.rows), np.unique(self.who)
@@ -207,4 +221,4 @@ class Alphabet:
             L, a = o[int(q['row'])][1], int(q['at'])
             return dict(symbols=[self.rows[n] for n in L[a:a + 40]])
         a = int(q.get('from', 0))
-        return dict(rows=len(o), symbols=self.first + len(self.shown), next=[dict(row=n, head=self.rows[h], size=len(L), first=[self.rows[z] for z in L[:12]]) for n, (h, L) in enumerate(o[a:a + 14], a)])
+        return dict(rows=len(o), symbols=sum(len(L) for _, L in o), next=[dict(row=n, head=self.rows[h], size=len(L), first=[self.rows[z] for z in L[:12]]) for n, (h, L) in enumerate(o[a:a + 14], a)])

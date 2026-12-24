@@ -49,7 +49,7 @@ def book(N={}):
                 return None
             from copies import Copies
             import near, meant
-            N['a'] = Copies(f, PAGES, near, meant, alphabet(), latest, answer)
+            N['a'] = Copies(f, PAGES, near, meant, alphabet(), latest, answer, os.path.join(P, 'master.sqlite'))
         return N['a']
 
 
@@ -74,9 +74,8 @@ def shape(i, N={}):
         from near import Shapes
         J = json.loads(gzip.decompress(SHAPES))
         N.update(ink={s[0]: s[3] for s in J['shapes']}, lib=Shapes({k: l[2] for k, l in zip(J['ids'], J['lib'])}, alphabet()))
-    if i not in N['ink']:                                    # any other copy of the book
-        N['ink'][i] = book().row(i)['d']
-    return N['ink'][i], N['lib'], [(j, p) for j, _, p in around(i)]
+    r = book() and book().row(i)                             # any copy of the book, as it stands now
+    return r['d'] if r and (i in book().M.rows or i not in N['ink']) else N['ink'][i], N['lib'], [(j, p) for j, _, p in around(i)]
 
 
 def symbol(q):
@@ -91,8 +90,8 @@ def around(i, N={}):
     if not N:
         f = os.path.join(P, 'around.json.gz')
         N.update(json.loads(gzip.decompress(open(f, 'rb').read())) if os.path.exists(f) else {'none': []})
-    if str(i) not in N and book():
-        N[str(i)] = book().around(i)
+    if book():                                               # as the corrections of master mode leave it
+        return book().around(i)
     return N.get(str(i), [])
 
 
@@ -156,6 +155,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.out(b, 'image/webp', keep=True) if b else self.out(b'not here', 'text/plain', 404)
             b = book().shape(int(m[2]))
             return self.out(gzip.compress(json.dumps(b, ensure_ascii=False).encode()), packed=True) if b else self.out(b'{}', code=404)
+        m = re.fullmatch(r'/(master|wide)(?:/(\d+)(\.webp)?)?', p)
+        if m:
+            b = book()
+            if m[1] == 'master' and not m[2]:
+                return self.out(gzip.compress(json.dumps(dict(on=bool(b), all=b.M.all() if b else [])).encode()), packed=True)
+            r = b and m[2] and b.first(int(m[2]))
+            if not r or r['x'] is None:
+                return self.out(b'{}', code=404)
+            if m[1] == 'wide':
+                return self.out(b.photo(r['id'], (-110, -230, r['w'] + 220, 445), 2.2), 'image/webp', keep=True)
+            return self.out(gzip.compress(json.dumps(dict(id=r['id'], line=r['line'], w=r['w'], first=b.write(b.near.absolute(r['d'])), now=b.M.of(r['id']), lines=b.lines(r), around=[dict(line=l, d=d) for _, l, d in b.around(r['id'], -230, 215)]), ensure_ascii=False).encode()), packed=True)
         if p == '/history':                               # every commit, newest first
             with LOCK:
                 c = db()
@@ -172,9 +182,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         n = int(self.headers.get('Content-Length') or 0)
-        if not self.ours() or self.path not in ('/save', '/review', '/near', '/symbol') or not 0 < n < 2_000_000 or 'json' not in self.headers.get('Content-Type', ''):
+        if not self.ours() or self.path not in ('/save', '/review', '/near', '/symbol', '/master') or not 0 < n < 2_000_000 or 'json' not in self.headers.get('Content-Type', ''):
             return self.out(b'{}', code=403)
         body = self.rfile.read(n)
+        if self.path == '/master':                               # a correction of the reference itself (master.py)
+            try:
+                d = json.loads(body)
+                b = book()
+                r = b.M.save(int(d['id']), d['steps'], d.get('reading'))
+                b.changed()
+                return self.out(json.dumps(r).encode())
+            except Exception as e:
+                return self.out(json.dumps({'error': type(e).__name__}).encode(), code=400)
         if self.path == '/symbol':                               # one symbol: its copies, what the cribs read, what the player did
             try:
                 return self.out(gzip.compress(json.dumps(symbol(json.loads(body)), ensure_ascii=False, separators=(',', ':')).encode(), 5), packed=True)
@@ -203,6 +222,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if practice():
                 a['practice'] = 1
             m, how = META.get(str(i)) or book().meta(i), str(a['how'])
+            if not m:
+                raise ValueError
             if how in ('draft', 'unfinished'):
                 raise ValueError
         except Exception:

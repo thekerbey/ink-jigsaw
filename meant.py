@@ -322,6 +322,25 @@ def arranged(pieces, means, S, ground):
     return W, [dict(weight=round(1 / len(W), 3), symbols=[names[v] for v in w]) for w in W], held, clash
 
 
+def laid_over(pieces, means, S, ground, groups=()):
+    """symbols that lie right on top of each other belong together in some way, also when the player did not group them. how much, from 0 to 1, comes from
+    how far they coincide: a small overlap at the edge says nothing, nor does a dot on a large letter. gives [(name, name, facts), ...]"""
+    A = [under(p, ground.shape[1]) for p in pieces] + [z[2] | z[4] for z in means]
+    names = [dict(piece=n + 1) for n in range(len(pieces))] + [dict(drawing=s[0] + 1, part=s[1] + 1) for s in S]
+    out = []
+    for j in range(len(A)):
+        for i in range(j):
+            both, small = int((A[i] & A[j]).sum()), int(min(A[i].sum(), A[j].sum()))
+            if not both or not small:
+                continue
+            share, same = both / small, both / int((A[i] | A[j]).sum())
+            w = min(1., max(0., (np.sqrt(share * same) - .35) / .4))
+            if w > 0:
+                g = lambda n: {k for k, q in enumerate(groups) if names[n].get('piece') in q.get('pieces', []) or names[n].get('drawing') in q.get('drawings', [])}
+                out.append((names[i], names[j], dict(weight=round(float(w), 2), share_of_smaller=round(share, 2), alike_in_place=round(same, 2), grouped_by_player=bool(g(i) & g(j)))))
+    return out
+
+
 def symbols_in(drawings, ink, around=(), agreed=()):
     """every colour, taken apart into the symbols it seems to hold: [(number of the drawing, part, strokes, how we know), ...]. agreed: drawings whose reading the player was shown and called correct"""
     if not drawings:
