@@ -16,12 +16,30 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 
+def tilted(P, lo, hi, k):
+    """the outline seen in perspective through its four moved corners (top left, top right, bottom right, bottom left); an even blend where they cross over"""
+    a, b, c, d = np.array([lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]], float) + k
+    s, u, v = a - b + c - d, b - c, d - c
+    e = u[0] * v[1] - v[0] * u[1]
+    g, h = ((s[0] * v[1] - v[0] * s[1]) / e, (u[0] * s[1] - s[0] * u[1]) / e) if abs(e) > 1e-6 else (-9, -9)
+    out = []
+    for p in P:
+        x, y = ((p - lo) / np.maximum(hi - lo, 1e-6)).T[:, :, None]
+        if min(1, 1 + g, 1 + h, 1 + g + h) > .12:
+            out.append(((b - a + g * b) * x + (d - a + h * d) * y + a) / (g * x + h * y + 1))
+        else:
+            out.append((1 - x) * (1 - y) * a + x * (1 - y) * b + x * y * c + (1 - x) * y * d)
+    return out
+
+
 def points(d, q=None):
     """an outline, moved, turned and resized as the player left it"""
     P = [np.array([list(map(float, z.split())) for z in p.split('L')]) for p in d.replace('Z', '').split('M') if p]
     if q:
         A = np.concatenate(P)
         c, r = (A.min(0) + A.max(0)) / 2, np.deg2rad(q.get('r', 0))
+        if q.get('k'):                                     # corners pulled by themselves: the shape tilts in perspective
+            P = tilted(P, A.min(0), A.max(0), np.array(q['k'], float))
         T = np.array([[np.cos(r), -np.sin(r)], [np.sin(r), np.cos(r)]]) @ np.diag([q.get('sx', 1), q.get('sy', 1)])
         P = [(p - c) @ T.T + c + [q['x'], q['y']] for p in P]
     return P
@@ -59,7 +77,7 @@ def main():
         for q in a.get('pieces', []):
             P = points(LIB[q['i']][2], q)
             xs = np.concatenate(P)[:, 0]
-            pc.append(dict(letter=LIB[q['i']][0], shape=q['i'], x=q['x'], y=q['y'], width_times=q.get('sx', 1), height_times=q.get('sy', 1), turned=q.get('r', 0), group=q.get('g', 0), page_x0=round(x0 + xs.min() * t), page_x1=round(x0 + xs.max() * t), _p=P))
+            pc.append(dict(letter=LIB[q['i']][0], shape=q['i'], x=q['x'], y=q['y'], width_times=q.get('sx', 1), height_times=q.get('sy', 1), turned=q.get('r', 0), corners_moved=q.get('k'), group=q.get('g', 0), page_x0=round(x0 + xs.min() * t), page_x1=round(x0 + xs.max() * t), _p=P))
         pc.sort(key=lambda p: p['page_x0'] + p['page_x1'], reverse=rtl)
         w = int(INK[i][2] * .64) + 34
         ink = mask(points(INK[i][3]), w, pad=16)
@@ -85,7 +103,7 @@ def main():
             pairs += 1
     with open(os.path.join(O, 'answers.jsonl'), 'w', encoding='utf8') as f:
         f.writelines(json.dumps(r, ensure_ascii=False) + '\n' for r in rows)
-    for name, head, body in (('letters', 'id date page line place_in_line number letter shape x y width_times height_times turned group page_x0 page_x1', L),
+    for name, head, body in (('letters', 'id date page line place_in_line number letter shape x y width_times height_times turned corners_moved group page_x0 page_x1', L),
                              ('drawings', 'id date page line place_in_line drawing group strokes page_x0 page_x1 changed', DR),
                              ('marks', 'mark id date page line place_in_line shape letter fit_percent fold', MK)):
         with open(os.path.join(O, name + '.tsv'), 'w', encoding='utf8', newline='') as f:
