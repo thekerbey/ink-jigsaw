@@ -182,6 +182,8 @@ class Copies:
                         self.drafts[n] = self.outlines(i, a)
                     except Exception:
                         self.drafts[n] = []
+            for g in [g for g, z in list(self.teams.items()) if z[0] == self.who()]:
+                self.A.find(g)
         with self.lock:
             if key == self.seen.get(self.who()):
                 return self.mine[self.who()]
@@ -220,7 +222,7 @@ class Copies:
         s, v = self.A.nearest(P)
         j = -(n * 100 + k)
         z = self.M and self.M.kept(j)
-        if z or v < self.cut:
+        if z or v < self.cut and (not self.who() or len(self.A.shown.get(self.who(), ())) < 600):
             P, t = z or (P, t)
             if self.M and not z:
                 self.M.keep(j, P, t)
@@ -334,6 +336,10 @@ class Copies:
         return self.scale
 
     def table(self, q, refs):
+        with self.A.lock:                                     # no symbol joins while the columns are made
+            return self.table_(q, refs)
+
+    def table_(self, q, refs):
         """the symbols with their measures. q: kind (many, one or all), sort [measure, 1 or -1] or nothing for the nearest first, fil {measure: t or b and a percentage}, at"""
         A, v = self.A, self.scales()
         ids = [r[0] for r in A.rows]
@@ -499,8 +505,7 @@ class Copies:
         """how many copies more or fewer every symbol has for this person"""
         w, net = self.who(), collections.Counter()
         for i, (s, g) in self.gone_by.get(w, {}).items():
-            r = self.row(i)
-            if r and r['sym'] == s:
+            if not self.M or i not in self.M.fix and i not in self.M.rows or i in self.M.rows and self.M.rows[i]['sym'] == s:
                 net[s] += 1
                 if g is not None:
                     net[g] -= 1
@@ -555,7 +560,9 @@ class Copies:
                 n = self.A.find(goal)
                 if n is None or goal == s or not self.owns(goal) or self.A.off(n) and any(r['sym'] != goal for r in R):
                     raise ValueError
-            if new and sum(1 for z in self.teams.values() if z[0] == w) >= 2000:
+            if new and sum(1 for z in self.teams.values() if z[0] == w) >= (300 if w else 2000):
+                raise ValueError
+            if out and w and len(self.gone_by.get(w, ())) + len(I) > 20_000:      # enough for one person
                 raise ValueError
             at, c = time.strftime('%Y-%m-%dT%H:%M:%S%z'), self.M.open()
             try:

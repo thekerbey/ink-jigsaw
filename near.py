@@ -87,7 +87,7 @@ class Alphabet:
         self.rows = json.loads(gzip.decompress(raw)) if rows is None else rows
         self.at, self.first, self.shown = {r[0]: n for n, r in enumerate(self.rows)}, len(self.rows), {}
         self.me, self.less, self.bare = (lambda: ''), (lambda i: 0), {}     # who is asking; how many copies fewer a symbol has for them; the symbols without any left, by person
-        self.lock, self.kept = threading.Lock(), collections.OrderedDict()
+        self.lock, self.kept = threading.RLock(), collections.OrderedDict()
         key, f = hashlib.sha256(raw + open(__file__, 'rb').read()).hexdigest()[:16], path + '.npz'
         if os.path.exists(f):
             z = np.load(f)
@@ -148,9 +148,14 @@ class Alphabet:
     def like(self, P):
         a, c = picture(P)
         p, f = np.packbits(a.reshape(-1)), form(a[None], [c])[0]
-        return p, f, .55 * self.over(p) + .45 * self.akin(f)
+        with self.lock:                                     # a symbol may be joining just now
+            return p, f, .55 * self.over(p) + .45 * self.akin(f)
 
     def nearest(self, P):
+        with self.lock:
+            return self.nearest_(P)
+
+    def nearest_(self, P):
         v = self.like(P)[2]
         v[[n for n in {*range(self.first, len(v)), *self.empty, *(self.at[i] for i in self.bare.get(self.me(), ()) if i in self.at)} if self.off(n)]] = -1
         n = int(v.argmax())
@@ -180,6 +185,10 @@ class Alphabet:
         return np.exp(-np.minimum(9, ((self.F - f) / self.dev) ** 2).mean(1))
 
     def score(self, refs):
+        with self.lock:
+            return self.score_(refs)
+
+    def score_(self, refs):
         out = np.zeros(len(self.rows), np.float32)
         for r in refs[:8]:
             p = np.frombuffer(base64.b64decode(r['m']), np.uint8)
@@ -200,13 +209,14 @@ class Alphabet:
         with self.lock:
             if k in self.kept:
                 return self.kept[k]
-        s = self.score(refs)
-        fam = collections.defaultdict(list)
-        for n in np.argsort(-s, kind='stable'):
-            if self.off(int(n)):
-                continue
-            fam[int(self.who[n])].append(int(n))
-        o = sorted(fam.items(), key=lambda z: -float(s[z[1][:2]].mean()))
+        with self.lock:
+            s = self.score(refs)
+            fam = collections.defaultdict(list)
+            for n in np.argsort(-s, kind='stable'):
+                if self.off(int(n)):
+                    continue
+                fam[int(self.who[n])].append(int(n))
+            o = sorted(fam.items(), key=lambda z: -float(s[z[1][:2]].mean()))
         with self.lock:
             self.kept[k] = o
             while len(self.kept) > 6:
