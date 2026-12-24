@@ -28,6 +28,13 @@ def draw(lines, w):
     return np.asarray(im)
 
 
+def pen_wide(r):
+    """is this closed place shaped like a stroke of the pen: long, and no wider than a stroke? then it is the inside of an outline, also where the ink
+    has faded and we have none (learnt from Aaron's first drawing). a hole, as in samekh, is rounder or wider"""
+    half = float(nd.distance_transform_edt(r).max())
+    return r.sum() >= 60 and half <= 9 and r.sum() / half ** 2 >= 7
+
+
 def closed_in(a, ink):
     """places shut in by the lines. those that lie on ink are the inside of an outline; the others are holes, as in samekh, and stay open"""
     n, k = nd.label(~a)
@@ -36,8 +43,11 @@ def closed_in(a, ink):
     size = np.bincount(n.ravel(), minlength=k + 1)
     on = np.bincount(n.ravel(), ink.ravel(), minlength=k + 1)
     for i in range(1, k + 1):
-        if i not in edge and on[i] >= .3 * size[i]:
+        if i not in edge and (on[i] >= .3 * size[i] or pen_wide(n == i)):
             r = n == i
+            if on[i] < .3 * size[i]:                        # faded: what we lack is not a hole
+                out |= r
+                continue
             h, m = nd.label(r & ~ink)                      # a real hole in the ink, away from the line, stays a hole
             rim = set(h[nd.binary_dilation(~r, iterations=2)])
             for j in range(1, m + 1):
@@ -209,6 +219,9 @@ def one(strokes, ground):
     J, f = next(t for t in tries if t[1].sum() >= .9 * most) if gain else tries[0]
     solid = draw(base + J, w) | f
     sq = swept(strokes, ground)
+    # a border counts for everything inside it. scribbling at one spot of it says nothing special: that edge was hard to fill, no more
+    if sq and f.sum() >= 60 and f.sum() >= .5 * sq[0].sum():
+        solid, sq = solid | (sq[0] & nd.binary_dilation(f, iterations=6)), None
     hatched = sq is not None
     if hatched:
         solid, J = sq[0] | a, []
@@ -239,7 +252,12 @@ def one(strokes, ground):
         d = along(solid & ground, ground, reach + 8)
         t = 1.5
         area = np.where(ground, 1 / (1 + np.exp(-(reach - d) / t)), np.where(solid, .5, .5 * np.exp(-nd.distance_transform_edt(~solid) / 2)))
-    return solid, area, dict(drawn_as=kind, inside_the_ink=bool(inside), exactness=round(exact, 2), limits_soft_by=round(t, 1), gaps_closed=len(J), closing_lines=[[[round(float(v), 1) for v in p] for p in z] for z, _ in J], **(dict(squiggle=sq[1]) if sq else {}))
+    wide_as_pen = np.zeros_like(solid)
+    n, k = nd.label(f & ~a)
+    for i in range(1, k + 1):
+        if pen_wide(n == i):
+            wide_as_pen |= n == i
+    return solid, area, dict(drawn_as=kind, inside_the_ink=bool(inside), exactness=round(exact, 2), limits_soft_by=round(t, 1), gaps_closed=len(J), closing_lines=[[[round(float(v), 1) for v in p] for p in z] for z, _ in J], **(dict(squiggle=sq[1]) if sq else {})), wide_as_pen
 
 
 def whose(mark, parts):
@@ -441,14 +459,14 @@ def unseen(strokes, ground):
 def meant(drawings, ink, taken=(), around=()):
     """drawings: a list of stroke lists [{'w': width, 'p': [[x, y], ...]}, ...], all on one shape; ink: polygons of the ink underneath;
     taken: polygon lists of loose shapes already laid on the ink; around: (id, polygons) of the neighbouring ink, which may be marked as well.
-    gives for each drawing (drawn, area, ink, facts)"""
+    gives for each drawing (drawn, area, ink, facts, added); added: ink the player outlined that we do not have"""
     if not drawings:
         return []
     ground, parts = scene(drawings, ink, around)
     R = [one(g, ground) for g in drawings]
     rival = [.75 * under(q, ground.shape[1]) for q in taken]  # a laid shape holds its ink unless a drawing clearly claims it
     out = []
-    for n, (solid, area, facts) in enumerate(R):
+    for n, (solid, area, facts, _) in enumerate(R):
         others = np.max([r[1] for m, r in enumerate(R) if m != n] + rival + [np.zeros_like(area)], 0)
         got = ground & (area >= .35) & (area >= others)
         k, c = nd.label(got, np.ones((3, 3)))              # crumbs at the edge are not part of it
@@ -456,13 +474,23 @@ def meant(drawings, ink, taken=(), around=()):
         for q in range(1, c + 1):
             if size[q] < .04 * got.sum():
                 got &= k != q
+        # an outline that goes on where we have no ink: the player shows ink that has faded, or that we missed
+        added = np.zeros_like(solid)
+        if facts['drawn_as'] == 'outline':                 # only inside borders as wide as a pen stroke; a loose ring round a letter adds nothing
+            k, c = nd.label(solid & nd.binary_dilation(R[n][3], iterations=2) & (nd.distance_transform_edt(~ground) > 1.5))
+            for q in range(1, c + 1):
+                r = k == q
+                if r.sum() >= 25 and nd.distance_transform_edt(r).max() <= 9:       # no wider than a stroke of the pen
+                    added |= r
+            if added.any():                                # up to the ink that we do have
+                added = nd.binary_dilation(added, iterations=2) & solid & ~ground
         rest, c = nd.label(ground & ~got, np.ones((3, 3)))   # a small tip that hangs on this symbol alone is part of it
         for q in range(1, c + 1):
             tip = rest == q
             if tip.sum() < .15 * got.sum() and others[tip].max() < .2 and (nd.binary_dilation(tip, np.ones((3, 3))) & got).any():
                 got |= tip
-        facts.update(on=whose(got, parts), shape_from='ink' if got.sum() >= 30 else 'no ink of ours here: use the area only', ink_area=int(got.sum()), drawn_area=int(solid.sum()), drawn_off_ink=round(float((solid & ~ground).sum() / max(1, solid.sum())), 2))
-        out.append((solid, np.round(area * 255).astype(np.uint8), got, facts))
+        facts.update(on=whose(got, parts), added_area=int(added.sum()), shape_from='ink, and the outline where ink is missing' if added.any() and got.sum() >= 30 else 'the outline' if added.any() else 'ink' if got.sum() >= 30 else 'no ink of ours here: use the area only', ink_area=int(got.sum()), drawn_area=int(solid.sum()), drawn_off_ink=round(float((solid & ~ground).sum() / max(1, solid.sum())), 2))
+        out.append((solid, np.round(area * 255).astype(np.uint8), got, facts, added))
     return out
 
 
@@ -505,6 +533,11 @@ def review(answer, ink, lib, around=()):
         b = io.BytesIO()
         Image.fromarray(a).save(b, 'PNG')
         return 'data:image/png;base64,' + base64.b64encode(b.getvalue()).decode()
+    def letter(m):
+        """the whole letter as one smooth shape, and the border round it, three dots to a unit"""
+        z = nd.gaussian_filter(nd.zoom(nd.binary_closing(np.pad(m, 3), iterations=2)[3:-3, 3:-3].astype(np.float32), 3, order=1), 1.8) > .5
+        e = nd.binary_dilation(z, iterations=2) & ~nd.binary_erosion(z, iterations=1)
+        return dict(shape=png(z.astype(np.uint8) * 255), edge=png(e.astype(np.uint8) * 255))
     gs, ps = answer.get('drawings', []), answer.get('pieces', [])
     for g in gs:
         for s in g['strokes']:
@@ -523,12 +556,12 @@ def review(answer, ink, lib, around=()):
     for q, z in zip(ps, laid):
         got = under(z, ground.shape[1]) & ground & (claim <= .75)
         taken |= got
-        out.append(dict(kind='piece', color=q['color'], group=q.get('g', 0), some=bool(got.any()), ink=png(got.astype(np.uint8) * 255)))
+        out.append(dict(kind='piece', color=q['color'], group=q.get('g', 0), some=bool(got.any()), **letter(got)))
     used, spare = {g['color'] for g in gs} | {q['color'] for q in ps}, []
-    for (n, k, _, _), (_, area, got, f) in zip(S, R):
+    for (n, k, _, _), (_, area, got, f, added) in zip(S, R):
         g = gs[n]
         if k and not spare:
             spare = [c for c in HUES if c not in used] or list(HUES)
         taken |= got
-        out.append(dict(kind=f['drawn_as'], color=spare.pop(0) if k else g['color'], guess=bool(k), group=g.get('g', 0), some=f['shape_from'] == 'ink', ink=png(got.astype(np.uint8) * 255), area=png(area)))
+        out.append(dict(kind=f['drawn_as'], color=spare.pop(0) if k else g['color'], guess=bool(k), group=g.get('g', 0), some=f['shape_from'] != 'no ink of ours here: use the area only', added=bool(added.any()), **letter(got | added)))
     return dict(x=-X0, y=-Y0, w=ground.shape[1], h=H, left=round(1 - float((taken & own).sum() / max(1, own.sum())), 2), symbols=out, ask=ask)

@@ -13,7 +13,7 @@ training/marks.tsv       shapes marked: similar, no (not this one), none like th
 training/line-images/    ink of each solved shape, black on white, with its letters in a .gt.txt beside it (needs named shapes;
                          the form kraken and other line readers train on)
 training/drawings.npz    what each drawing means (see meant.py). a drawing is a rough sign of where a symbol is, not its shape. area: how likely
-                         each place belongs to it, 0 to 255; ink: the ink it points to, use this as the shape; drawn: the sketch itself
+                         each place belongs to it, 0 to 255; ink: the ink it points to, use this as the shape; added: faded or missed ink that was outlined, use it too; drawn: the sketch itself
                          answers.jsonl gives every answer its readings with weights (they add up to 1), and drawings.npz has whole_symbol_weight:
                          how far a drawing can be taken as one whole symbol. train with these as soft targets: players can be mistaken
 training/letters.npz     masks and letters of every piece, for small models that run without a graphics card
@@ -95,7 +95,7 @@ def main():
         for n, d in enumerate(drawings, 1):
             z = [u for s in d['strokes'] for u in s['p']]
             d['meant'] = means[n - 1][3]
-            SOLID.append(means[n - 1][:3])
+            SOLID.append(means[n - 1][:3] + (means[n - 1][4],))
             WHICH.append([i, d['drawing'], d['part']])
             d['whole_symbol_weight'] = alone(ways, [d['drawing'], d['part']])
             TRUST.append(d['whole_symbol_weight'])
@@ -125,7 +125,7 @@ def main():
     np.savez_compressed(os.path.join(O, 'letters.npz'), masks=np.array(X, bool).reshape(-1, 128, 320), letters=np.array(Y, dtype=str))
     w = max([z[0].shape[1] for z in SOLID] + [1])
     alike = lambda n, t: np.array([np.pad(z[n], ((0, 0), (0, w - z[n].shape[1]))) for z in SOLID], t).reshape(-1, 300, w)
-    np.savez_compressed(os.path.join(O, 'drawings.npz'), drawn=alike(0, bool), area=alike(1, np.uint8), ink=alike(2, bool), which=np.array(WHICH, int).reshape(-1, 3), whole_symbol_weight=np.array(TRUST, np.float32), zero_at=[150, 140], units_per_line_pitch=100)
+    np.savez_compressed(os.path.join(O, 'drawings.npz'), drawn=alike(0, bool), area=alike(1, np.uint8), ink=alike(2, bool), added=alike(3, bool), which=np.array(WHICH, int).reshape(-1, 3), whole_symbol_weight=np.array(TRUST, np.float32), zero_at=[150, 140], units_per_line_pitch=100)
     print(f'{len(rows)} finished shapes, {len(L)} pieces, {len(DR)} drawings, {len(MK)} marks, {pairs} image and text pairs, in {O}')
 
 
