@@ -293,6 +293,8 @@ def main():
         cribs.append([name, n])
     c.execute('insert into about values(?,?)', ('cribs', json.dumps(sorted(cribs, key=lambda z: -z[1]), ensure_ascii=False)))
     c.execute('insert into about values(?,?)', ('cut', '.72'))
+    c.execute('create table stat(sym integer primary key, confidence real, cruciality real, influence real, others text)')
+    c.executemany('insert into stat values(?,?,?,?,?)', [(int(k), round(1 - doubt[k], 4), round(float(crucial[k]), 2), None, '[]') for k in order])
     for q in ('bysym on copy(sym)', 'byline on copy(line)', 'byside on copy(side, base)', 'bycopy on crib(id)'):
         c.execute('create index ' + q)
     c.commit()

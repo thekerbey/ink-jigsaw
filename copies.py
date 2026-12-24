@@ -1,6 +1,6 @@
 """every piece of ink of a book: which symbol it is a copy of, where it stands on the page, and what the cribs (printed editions, other transcriptions) read there.
 and what the player adds: each drawing joins the symbol that it is near enough to, or becomes a new symbol. cribs are only shown; nothing here ever changes them"""
-import base64, collections, io, json, os, sqlite3, threading
+import base64, collections, io, json, math, os, sqlite3, threading
 import numpy as np
 from PIL import Image
 LEFT, TOP, WIDE, HIGH = 105, -112, 210, 194                    # the window round a copy, 100 to a line pitch
@@ -40,7 +40,7 @@ class Copies:
         self.lock, self.open, self.seen, self.mine = threading.RLock(), collections.OrderedDict(), None, []
         a = dict(self.ask('select name, value from about'))
         self.cribs, self.cut = json.loads(a.get('cribs', '[]')), float(a.get('cut', .7))
-        self.drawn, self.M = {}, None
+        self.drawn, self.M, self.scale = {}, None, None
         if master:
             from master import Master
             self.M = Master(master, self, borders)
@@ -259,7 +259,76 @@ class Copies:
             c.sort(key=lambda z: (-len(read.get(z[0], {})), z[0]))
             L = [dict(id=i, line=l, k=k, w=w, d=d, photo=bool(p), read=read.get(i, {})) for i, l, k, w, d, p in c]
         n = self.A.at.get(s)
-        return dict(symbol=self.A.rows[n] if n is not None else None, sources=src, total=len(L), copies=L[at:at + 24], window=[LEFT, TOP, WIDE, HIGH])
+        return dict(symbol=self.A.rows[n] if n is not None else None, stats=self.stats(s) if who == 'All' and not at else None, sources=src, total=len(L), copies=L[at:at + 24], window=[LEFT, TOP, WIDE, HIGH])
+
+    def stats(self, s):
+        """the measures of one symbol, each with the share of like symbols that lie below it, and its neighbours in the text and in shape"""
+        A, n = self.A, self.A.at.get(s)
+        if n is None:
+            return None
+        if self.scale is None:                                # symbols that come back are compared with each other, those that stand once likewise
+            try:
+                self.scale = {q[0]: q[1:] for q in self.ask('select sym, confidence, cruciality, influence, others from stat')}
+            except sqlite3.OperationalError:                  # a project made before there were measures
+                self.scale = {}
+            self.sorted = {(m, k): np.sort([v[k] for i, v in self.scale.items() if v[k] is not None and i in A.at and (A.rows[A.at[i]][2] > 1) == m]) for m in (False, True) for k in range(3)}
+        many, v, out = A.rows[n][2] > 1, self.scale.get(s), []
+        for k, name in enumerate(('confidence', 'cruciality', 'influence')):
+            if v and v[k] is not None:
+                q = self.sorted[many, k]
+                out.append(dict(name=name, value=v[k], above=round(100 * float(np.searchsorted(q, v[k])) / max(1, len(q))), average=round(float(np.mean(q)), 4)))
+        pages, lines = self.ask('select count(distinct side), count(distinct line) from copy where sym=?', (s,))[0]
+        total = self.ask('select count(*) from copy')[0][0]
+        rank = 1 + sum(1 for r in A.rows if r[2] > A.rows[n][2])
+        big = lambda i: i in A.at and i != s and (lambda q: q[4] >= 12 or max(y for p in self.near.absolute(q[5]) for _, y in p) - min(y for p in self.near.absolute(q[5]) for _, y in p) >= 22)(A.rows[A.at[i]])
+        beside = {}
+        for name, d in (('before', -1), ('after', 1)):         # specks between the letters are passed over
+            L = self.ask('select n.sym, count(*) from copy c join copy n on n.line=c.line and n.k=c.k+? where c.sym=? group by n.sym order by 2 desc limit 40', (d, s))
+            beside[name] = [[A.rows[A.at[i]], c] for i, c in L if big(i)][:6]
+        P = self.near.absolute(A.rows[n][5])
+        like = A.like(P)[2]
+        alike = [[A.rows[k], round(100 * float(like[k]))] for k in map(int, np.argsort(-like, kind='stable')[:60]) if k != n and not A.off(k) and A.rows[k][2] > 1][:6]
+        same = [r[2] for r in A.rows if (r[2] > 1) == many]
+        return dict(measures=out, used_average=round(sum(same) / max(1, len(same)), 1), pages=pages, lines=lines, share=round(100 * A.rows[n][2] / max(1, total), 2), rank=rank, others=json.loads(v[3]) if v and v[3] else [], alike=alike, **beside)
+
+    def lens(self, s):
+        """how a symbol looks when all its copies are laid on each other: where they stand on the line, their shape, their form in numbers, and its place among all symbols"""
+        A, n, S = self.A, self.A.at.get(s), self.near.S
+        if n is None:
+            return None
+        L = self.ask('select d from copy where sym=?', (s,)) or [(A.rows[n][5],)]
+        L = [L[k][0] for k in np.unique(np.linspace(0, len(L) - 1, min(160, len(L))).astype(int))]
+        shape, place, mid, each = np.zeros((64, 64)), np.zeros((64, 64)), [], []
+        for d in L:
+            P = self.near.absolute(d)
+            a, c = self.near.picture(P)
+            shape += a
+            mid.append(c)
+            each.append(a)
+            k = int(round(c * S))                             # the same picture at its height on the line; the middle of the window is the middle of the line
+            b = np.roll(a, k, 0) if abs(k) < 40 else np.zeros_like(a)
+            place += b
+        code = lambda m: base64.b64encode(np.round(255 * m / len(L)).astype(np.uint8).tobytes()).decode()
+        many = np.array([r[2] > 1 for r in A.rows]) == (A.rows[n][2] > 1)
+        many[[k for k in range(A.first, len(many))]] = False
+        def words(f):
+            return dict(width=f[7] / S, height=f[8] / S, lean=-math.degrees(math.atan(f[2] * f[0] / max(f[1], .1))), fullness=100 * f[9], place=f[10] * 8, spread_across=f[0] / S, spread_down=f[1] / S,
+                        skew_across=f[3], skew_down=f[4], kurtosis_across=f[5], kurtosis_down=f[6])
+        mean = self.near.form(np.stack(each), mid).mean(0)
+        if not hasattr(self, 'plane'):                        # all symbols that come back, spread out by form so that like ones lie together
+            k = np.array([r[2] > 1 for r in A.rows[:A.first]])
+            Z = (A.F[:A.first] - A.F[:A.first][k].mean(0)) / A.dev
+            w = np.clip(Z[k], -3, 3)
+            self.plane = np.linalg.svd(w - w.mean(0), full_matrices=False)[2][:2], A.F[:A.first][k].mean(0)
+        axes, at = self.plane
+        xy = lambda f: np.clip((f - at) / A.dev, -3, 3) @ axes.T
+        common = [k for k in range(min(A.first, 1400)) if A.rows[k][2] > 1 and k != n and not A.off(k)]
+        Q = xy(A.F[common]) if common else np.zeros((0, 2))
+        me = xy(A.F[n])
+        order = np.argsort(((Q - me) ** 2).sum(1)) if len(Q) else []
+        r2 = lambda v: [round(float(q), 2) for q in v]
+        return dict(copies=len(L), shape=code(shape), space=code(place), here={k: round(float(v), 2) for k, v in words(mean).items()}, average={k: round(float(v), 2) for k, v in words(A.F[many].mean(0) if many.any() else mean).items()},
+                    varies=round(float(np.std(mid)), 1), map=dict(me=r2(me), dots=[r2(q) for q in Q], near=[[A.rows[common[k]], r2(Q[k])] for k in [order[j] for j in (3, 8, 15, 25, 38, 55, 78, 105, 140, 185, 240, 310, 390, 480, 590, 720, 860, 1010, 1180, 1350) if j < len(order)]]))
 
     # ---- working on any copy
     def shape(self, i):
