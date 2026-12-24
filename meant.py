@@ -591,7 +591,24 @@ def points(d, q=None):
 HUES = '#2864eb', '#e12828', '#14a03c', '#be28be', '#e68c00', '#0c8f9c', '#7a5a12'
 
 
-def review(answer, ink, lib, around=()):
+def doubt(solid, whole, ground, on, kind, own, like=None):
+    """does a mark look wrong, or partly wrong? gives reasons, the weightiest first; none when it looks right. solid: what was drawn or laid; whole: the ink
+    taken for it; on: the shapes it lies on; own: ink of the shape asked for; like: how near the symbol comes to any in the book, 0 to 1"""
+    why, hit = [], float((solid & ground).sum() / max(1, solid.sum()))
+    low, half = (.18, .3) if kind == 'squiggle' else (.25, .5) if kind != 'piece' else (.3, .55)       # a loose zigzag covers much paper on purpose
+    if whole.sum() < 20 or hit < low:
+        why.append('beside')
+    elif hit < half:
+        why.append('partly beside')
+    share = {r['shape']: r['share_of_mark'] for r in on}
+    if share.get(0, 0) >= .2 and any(k and v >= .25 for k, v in share.items()):
+        why.append('next letter')
+    if like is not None and like < .6 and 'beside' not in why:
+        why.append('unknown')
+    return why
+
+
+def review(answer, ink, lib, around=(), likeness=None):
     """what the game shows on Review: for every piece and drawing the ink it takes, and for drawings the soft area too, as small grey pictures.
     ink: the outline of the shape; lib: loose shape -> outline"""
     def png(a):
@@ -623,6 +640,11 @@ def review(answer, ink, lib, around=()):
         full.append(z)
         taken |= got
         out.append(dict(kind='piece', color=q['color'], group=q.get('g', 0), some=bool(got.any()), **letter(z)))
+    for n, (q, z) in enumerate(zip(ps, laid)):
+        z = under(z, ground.shape[1])
+        why = [] if q.get('ok') else doubt(z, z & ground, ground, whose(z & ground, parts), 'piece', own)
+        if why:
+            ask.append(dict(piece=n, why=why))
     used, spare = {g['color'] for g in gs} | {q['color'] for q in ps}, []
     for (n, k, _, _), (_, area, got, f, added) in zip(S, R):
         g = gs[n]
@@ -630,5 +652,10 @@ def review(answer, ink, lib, around=()):
             spare = [c for c in HUES if c not in used] or list(HUES)
         taken |= got
         full.append(got | added)
+        if not g.get('ok') and not k and not any(q.get('drawing') == n for q in ask):
+            m = got | added
+            why = doubt(R[len(full) - 1 - len(ps)][0], m, ground | added, f['on'], f['drawn_as'], own, likeness(m) if likeness and m.sum() >= 20 else None)
+            if why:
+                ask.append(dict(drawing=n, why=why))
         out.append(dict(kind=f['drawn_as'], color=spare.pop(0) if k else g['color'], guess=bool(k), group=g.get('g', 0), some=f['shape_from'] != 'no ink of ours here: use the area only', added=bool(added.any()), **letter(got | added)))
     return dict(x=-X0, y=-Y0, w=ground.shape[1], h=H, left=round(1 - float((taken & own).sum() / max(1, own.sum())), 2), symbols=out, ways=ways(full), ask=ask)

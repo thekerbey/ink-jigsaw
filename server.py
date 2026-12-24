@@ -85,6 +85,14 @@ def symbol(q):
     return dict(symbol=a.rows[a.at[s]], sources=[dict(who=w, copies=0, said=[]) for w in ('All', 'You')], total=0, copies=[], window=[60, -112, 120, 194])
 
 
+def likeness(m):
+    """how near a piece of ink, given as a mask, comes to any symbol of the book"""
+    from copies import borders
+    from meant import X0, Y0
+    P = [[(float(x) - X0, float(y) - Y0) for x, y in q] for q in borders(m)]
+    return alphabet().nearest(P)[1] if P else None
+
+
 def around(i, N={}):
     """the other ink in the window of a shape: [[id, line, outline], ...]"""
     if not N:
@@ -212,7 +220,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 d = json.loads(body)
                 with LOCK:
                     s = shape(int(d['id']))
-                return self.out(json.dumps(review(d['answer'], *s)).encode())
+                return self.out(json.dumps(review(d['answer'], *s, likeness=likeness)).encode())
             except Exception as e:
                 return self.out(json.dumps({'error': type(e).__name__}).encode(), code=400)
         try:
