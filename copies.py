@@ -381,6 +381,8 @@ class Copies:
 
     def film(self, k):
         """real cases of this book that show what a measure is: symbols with much and with little of it, their copies, and a piece of a real page"""
+        if k not in ('confidence', 'variance', 'used', 'pages', 'cruciality', 'influence'):
+            raise ValueError
         if not hasattr(self, 'films'):
             self.films = {}
         if k in self.films:
