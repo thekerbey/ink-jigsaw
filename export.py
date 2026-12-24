@@ -9,11 +9,13 @@ training/marks.tsv       shapes marked: similar, no (not this one), none like th
                          away together; not a claim that they are one letter)
 training/line-images/    ink of each solved shape, black on white, with its letters in a .gt.txt beside it (needs named shapes;
                          the form kraken and other line readers train on)
+training/drawings.npz    every drawing as the solid letter that was meant: gaps closed, outlines filled (see meant.py)
 training/letters.npz     masks and letters of every piece, for small models that run without a graphics card
 """
 import csv, gzip, json, os, sqlite3, sys
 import numpy as np
 from PIL import Image, ImageDraw
+from meant import meant
 
 
 def tilted(P, lo, hi, k):
@@ -69,7 +71,7 @@ def main():
     os.makedirs(os.path.join(O, 'line-images'), exist_ok=True)
     for f in os.listdir(os.path.join(O, 'line-images')):
         os.remove(os.path.join(O, 'line-images', f))
-    rows, L, DR, MK, X, Y, pairs = [], [], [], [], [], [], 0
+    rows, L, DR, MK, X, Y, SOLID, WHICH, pairs = [], [], [], [], [], [], [], [], 0
     for i, at, how, ans in R:
         a, m = json.loads(ans), M[str(i)]
         t, x0 = m['line_pitch'] / 100, m['box'][0]
@@ -90,7 +92,10 @@ def main():
         letters = ''.join(p['letter'] for p in pc)
         for n, d in enumerate(a.get('drawings', []), 1):
             z = [u for s in d['strokes'] for u in s['p']]
-            DR.append([i, at, m['page'], m['line'], m['place_in_line'], n, d.get('g', 0), len(d['strokes']), round(x0 + min(u[0] for u in z) * t), round(x0 + max(u[0] for u in z) * t), d.get('changed', '')])
+            solid, d['meant'] = meant(d['strokes'], points(INK[i][3]))
+            SOLID.append(solid)
+            WHICH.append([i, n])
+            DR.append([i, at, m['page'], m['line'], m['place_in_line'], n, d.get('g', 0), len(d['strokes']), d['meant']['drawn_as'], d['meant']['gaps_closed'], round(x0 + min(u[0] for u in z) * t), round(x0 + max(u[0] for u in z) * t), d.get('changed', '')])
         for kind, key in (('similar', 'similar_to'), ('no', 'not_these'), ('none like this', 'less_like')):
             MK += [[kind, i, z.get('at', at), m['page'], m['line'], m['place_in_line'], z['i'], LIB[z['i']][0], z.get('fit'), ''] for z in a.get(key, [])]
         for n, g in enumerate(a.get('folded', []), 1):
@@ -104,13 +109,15 @@ def main():
     with open(os.path.join(O, 'answers.jsonl'), 'w', encoding='utf8') as f:
         f.writelines(json.dumps(r, ensure_ascii=False) + '\n' for r in rows)
     for name, head, body in (('letters', 'id date page line place_in_line number letter shape x y width_times height_times turned corners_moved group page_x0 page_x1', L),
-                             ('drawings', 'id date page line place_in_line drawing group strokes page_x0 page_x1 changed', DR),
+                             ('drawings', 'id date page line place_in_line drawing group strokes drawn_as gaps_closed page_x0 page_x1 changed', DR),
                              ('marks', 'mark id date page line place_in_line shape letter fit_percent fold', MK)):
         with open(os.path.join(O, name + '.tsv'), 'w', encoding='utf8', newline='') as f:
             u = csv.writer(f, delimiter='\t')
             u.writerow(head.split())
             u.writerows(body)
     np.savez_compressed(os.path.join(O, 'letters.npz'), masks=np.array(X, bool).reshape(-1, 128, 320), letters=np.array(Y, dtype=str))
+    w = max([z.shape[1] for z in SOLID] + [1])
+    np.savez_compressed(os.path.join(O, 'drawings.npz'), masks=np.array([np.pad(z, ((0, 0), (0, w - z.shape[1]))) for z in SOLID], bool).reshape(-1, 300, w), which=np.array(WHICH, int).reshape(-1, 2), zero_at=[150, 140], units_per_line_pitch=100)
     print(f'{len(rows)} finished shapes, {len(L)} pieces, {len(DR)} drawings, {len(MK)} marks, {pairs} image and text pairs, in {O}')
 
 

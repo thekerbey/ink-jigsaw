@@ -46,7 +46,7 @@ python server.py projects/mybook --open
 ## Play
 
 - **Drag** a loose shape onto the ink, and back to the shelf to take it off. Corners resize, the round handle turns. Unlock the small lock below a piece to pull one corner at a time and skew it. The *i* in the toolbar opens a guide to every button.
-- **Draw** a letter yourself if nothing fits, and press Done. Each drawing is a separate shape with its own colour. The drawing bar has a pen, an eraser and a thickness slider.
+- **Draw** a letter yourself if nothing fits, and press Done. Each drawing is a separate shape with its own colour. The drawing bar has a pen, an eraser and a thickness slider. Rough is fine: outline the letter or fill it in, and the lines need not meet. Everything drawn before Done is one symbol. The export closes small gaps and fills outlines, keeps real holes open, and leaves your strokes as you drew them.
 - Around each loose shape: **✓** looks like this: it moves to the Yes box and more like it come up; **✗** not this one; **−** clear out its lookalikes; **+** mark it, then press **Group** to fold several into one and shorten the list.
 - **Group**, with nothing marked, joins pieces and drawings on the ink that belong together.
 - **Commit** saves and goes on. While you have done nothing the button says **Skip**, which saves nothing. Unfinished work stays in your browser until you commit.
