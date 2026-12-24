@@ -80,7 +80,7 @@ def shape(i, N={}):
 
 def symbol(q):
     if book():
-        return book().lens(int(q['sym'])) if q.get('lens') else book().symbol(q)
+        return book().lens(int(q['sym']), bool(q.get('full'))) if q.get('lens') else book().symbol(q)
     a, s = alphabet(), int(q['sym'])                         # no copies known: the symbol alone
     return dict(symbol=a.rows[a.at[s]], sources=[dict(who=w, copies=0, said=[]) for w in ('All', 'You')], total=0, copies=[], window=[60, -112, 120, 194])
 

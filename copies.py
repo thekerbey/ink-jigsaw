@@ -291,15 +291,17 @@ class Copies:
         same = [r[2] for r in A.rows if (r[2] > 1) == many]
         return dict(measures=out, used_average=round(sum(same) / max(1, len(same)), 1), pages=pages, lines=lines, share=round(100 * A.rows[n][2] / max(1, total), 2), rank=rank, others=json.loads(v[3]) if v and v[3] else [], alike=alike, **beside)
 
-    def lens(self, s):
+    def lens(self, s, full=False):
         """how a symbol looks when all its copies are laid on each other: where they stand on the line, their shape, their form in numbers, and its place among all symbols"""
         A, n, S = self.A, self.A.at.get(s), self.near.S
         if n is None:
             return None
-        L = self.ask('select d from copy where sym=?', (s,)) or [(A.rows[n][5],)]
-        L = [L[k][0] for k in np.unique(np.linspace(0, len(L) - 1, min(160, len(L))).astype(int))]
+        L = self.ask('select d, id, line, x is not null from copy where sym=? order by id', (s,)) or [(A.rows[n][5], s, '', 0)]
+        L = [L[k] for k in np.unique(np.linspace(0, len(L) - 1, min(160, len(L))).astype(int))]
         shape, place, mid, each = np.zeros((64, 64)), np.zeros((64, 64)), [], []
-        for d in L:
+        if full:                                              # the outlines themselves, for the large view
+            return dict(outlines=[[i, l, bool(x), self.write(self.near.absolute(d))] for d, i, l, x in L])
+        for d, *_ in L:
             P = self.near.absolute(d)
             a, c = self.near.picture(P)
             shape += a
@@ -328,7 +330,7 @@ class Copies:
         order = np.argsort(((Q - me) ** 2).sum(1)) if len(Q) else []
         r2 = lambda v: [round(float(q), 2) for q in v]
         return dict(copies=len(L), shape=code(shape), space=code(place), here={k: round(float(v), 2) for k, v in words(mean).items()}, average={k: round(float(v), 2) for k, v in words(A.F[many].mean(0) if many.any() else mean).items()},
-                    varies=round(float(np.std(mid)), 1), map=dict(me=r2(me), dots=[r2(q) for q in Q], near=[[A.rows[common[k]], r2(Q[k])] for k in [order[j] for j in (3, 8, 15, 25, 38, 55, 78, 105, 140, 185, 240, 310, 390, 480, 590, 720, 860, 1010, 1180, 1350) if j < len(order)]]))
+                    varies=round(float(np.std(mid)), 1), map=dict(me=r2(me), dots=[r2(q) for q in Q], ids=[A.rows[k][0] for k in common], near=[[A.rows[common[k]], r2(Q[k])] for k in [order[j] for j in (3, 8, 15, 25, 38, 55, 78, 105, 140, 185, 240, 310, 390, 480, 590, 720, 860, 1010, 1180, 1350) if j < len(order)]]))
 
     # ---- working on any copy
     def shape(self, i):
