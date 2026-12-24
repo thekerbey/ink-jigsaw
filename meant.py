@@ -1,9 +1,16 @@
-"""What a drawing means. Players draw loosely: an outline whose ends do not meet, or a letter coloured in. All strokes of one drawing are
-one symbol. Here small gaps are closed and outlines are filled, so that every drawing gives the solid letter that was meant.
-The strokes themselves are never changed. Units: 100 to a line pitch."""
+"""What a drawing means. Nobody draws exactly. A drawing says roughly where a symbol is and where it ends, next to its neighbours; it is NOT
+the shape of the symbol. The shape comes from the ink. So every drawing gives three pictures:
+  drawn  what the player put there, with small gaps closed and outlines filled
+  area   how likely each place belongs to the symbol, 0 to 255: high in the middle, one half at the rim, fading outside; softer for rough sketches
+  ink    the ink the drawing points to: its best shape. ink between two drawings goes to the one that claims it more
+Most people scribble inside the letter's strokes, as if colouring it in: the scribble then stands for the full width of the stroke it runs in.
+A zigzag that spills over the ink is read by its sweeps: their length and ends give the width of the symbol, their spacing how exact it is, their curve and
+order how the symbol bends. All strokes of one drawing are one symbol. The strokes themselves are never changed. Units: 100 to a line pitch."""
+import base64, io
 import numpy as np
 from PIL import Image, ImageDraw
 from scipy import ndimage as nd
+from scipy.spatial import ConvexHull, QhullError
 X0, Y0, H = 150, 140, 300                                  # where (0, 0) falls in the picture, and its height
 
 
@@ -66,24 +73,253 @@ def joins(S, far):
     return out
 
 
-def meant(strokes, ink):
-    """strokes: [{'w': width, 'p': [[x, y], ...]}]; ink: polygons of the ink underneath. gives the solid letter as a picture, and what was done"""
-    top = max([p[0] for s in strokes for p in s['p']] + [float(q[:, 0].max()) for q in ink])
-    w = int(X0 * 2 + max(0, top))
-    under = np.zeros((H, w), bool)
+def wide(drawings, ink):
+    return int(X0 * 2 + max([0] + [p[0] for g in drawings for s in g for p in s['p']] + [float(q[:, 0].max()) for q in ink]))
+
+
+def under(ink, w):
+    a = np.zeros((H, w), bool)
     for q in ink:
         im = Image.new('1', (w, H))
         ImageDraw.Draw(im).polygon([(x + X0, y + Y0) for x, y in q], fill=1)
-        under ^= np.asarray(im)
+        a ^= np.asarray(im)
+    return a
+
+
+def even(p, step=2.):
+    """the same line with a point every two units, so that fast and slow drawing count alike"""
+    p = np.array(p, float)
+    d = np.r_[0, np.cumsum(np.hypot(*np.diff(p, axis=0).T))] if len(p) > 1 else np.zeros(1)
+    if d[-1] < step:
+        return p[:1]
+    s = np.linspace(0, d[-1], int(d[-1] / step) + 1)
+    return np.stack([np.interp(s, d, p[:, k]) for k in (0, 1)], 1)
+
+
+def sweeps(p):
+    """cuts a zigzag, or a row of loops, where the pen turns back. each sweep runs from one side of the symbol to the other"""
+    q, out, a, far = even(p), [], 0, 0
+    for i in range(1, len(q)):
+        d, best = np.hypot(*(q[i] - q[a])), np.hypot(*(q[far] - q[a]))
+        if d >= best:
+            far = i
+        elif best >= 5 and np.hypot(*(q[i] - q[far])) > max(4, .35 * best):
+            out.append(q[a:far + 1])
+            a = far
+            far = a + int(np.hypot(*(q[a:i + 1] - q[a]).T).argmax())
+    if len(q) - a > 2:
+        out.append(q[a:])
+    return out
+
+
+def crossings(q):
+    q = q[::3]
+    a, b = q[:-1], q[1:]
+    side = lambda o, u, v: (u[..., 0] - o[..., 0]) * (v[..., 1] - o[..., 1]) - (u[..., 1] - o[..., 1]) * (v[..., 0] - o[..., 0])
+    A, B, C, D = a[:, None], b[:, None], a[None], b[None]
+    x = (side(A, B, C) * side(A, B, D) < 0) & (side(C, D, A) * side(C, D, B) < 0)
+    return int(np.triu(x, 2).sum())
+
+
+def swept(strokes, ground):
+    """a squiggle over the place of a symbol: the space between neighbouring sweeps, out to their ends, bending where they bend. None if it is not one"""
+    runs = []
+    for g in strokes:
+        q = even(g['p'])
+        if len(q) < 3:
+            continue
+        w = sweeps(g['p'])
+        n = np.hypot(*np.diff(q, axis=0).T).sum()
+        closed = np.hypot(*(q[0] - q[-1])) <= max(14, .12 * n) and crossings(q) <= 1        # an outline that comes back to its start
+        x, y = (q + [X0, Y0]).astype(int).T
+        on = ground[y.clip(0, H - 1), x.clip(0, ground.shape[1] - 1)].mean()
+        if len(w) >= 3 and not closed and not (len(w) <= 4 and on > .85):                   # few turns, all on the ink: the letter's own line
+            runs.append(w)
+    single = [even(g['p']) for g in strokes if len(even(g['p'])) > 2]
+    if not runs and len(single) >= 3:                      # hatching with the pen lifted: separate lines side by side
+        v = np.array([s[-1] - s[0] for s in single])
+        n = np.hypot(*v.T)
+        ang = np.arctan2(v[:, 1], v[:, 0]) * 2
+        mid = np.array([s.mean(0) for s in single])
+        if n.min() > 4 and abs(np.exp(1j * ang).mean()) > .85 and np.hypot(*np.diff(mid, axis=0).T).max() <= max(12, .9 * np.median(n)):
+            runs = [single]
+    if not runs:
+        return None
+    im = Image.new('1', (ground.shape[1], H))
+    d = ImageDraw.Draw(im)
+    for w in runs:
+        for a, b in zip(w, w[1:]):
+            q = np.concatenate([a, b]) + [X0, Y0]
+            try:
+                d.polygon([tuple(z) for z in q[ConvexHull(q).vertices]], fill=1)
+            except QhullError:
+                pass
+    W = [s for w in runs for s in w]
+    size = [float(np.hypot(*(s[-1] - s[0]))) for s in W]
+    gap = [float(np.hypot(*(b.mean(0) - a.mean(0)))) for w in runs for a, b in zip(w, w[1:])]
+    off = lambda s, v: np.abs(v[0] * (s[:, 1] - s[0, 1]) - v[1] * (s[:, 0] - s[0, 0])).max() / max(1e-6, np.hypot(*v))
+    bow = [float(off(s, s[-1] - s[0])) for s in W]          # how far a sweep bows out from a straight line
+    rnd = lambda z: [round(float(v), 1) for v in z]
+    return np.asarray(im), dict(sweeps=len(W), sweep_length=round(float(np.median(size)), 1), sweep_lengths=rnd(size), spacing=round(float(np.median(gap)), 1), curve=round(float(np.median(bow)), 1),
+                                ends=[rnd(z) for w in runs for z in [w[0][0]] + [s[-1] for s in w]], middle_line=[rnd(s.mean(0)) for s in W])
+
+
+def fuse(a, r):
+    y, x = np.ogrid[-r:r + 1, -r:r + 1]
+    return nd.binary_closing(np.pad(a, r + 2), x * x + y * y <= r * r)[r + 2:-r - 2, r + 2:-r - 2]
+
+
+def along(seed, ground, reach):
+    """steps from the scribble to each place, going through ink only"""
+    d = np.where(seed, 0., np.inf)
+    cur, n = seed.copy(), 0
+    plus, box = nd.generate_binary_structure(2, 1), np.ones((3, 3), bool)
+    while n < reach:
+        n += 1
+        new = nd.binary_dilation(cur, box if n % 3 == 0 else plus) & ground & ~cur
+        if not new.any():
+            break
+        d[new] = n
+        cur |= new
+    return d
+
+
+def turning(strokes):
+    """how much the pen turned in all, in half turns"""
+    s = 0
+    for g in strokes:
+        d = np.diff(even(g['p'], 3.), axis=0)
+        if len(d) > 1:
+            v = np.diff(np.arctan2(d[:, 1], d[:, 0]))
+            s += np.abs((v + np.pi) % (2 * np.pi) - np.pi).sum()
+    return s / np.pi
+
+
+def one(strokes, ground):
+    w = ground.shape[1]
     base = [(s['p'], s['w']) for s in strokes]
     a = draw(base, w)
-    tries = [([], closed_in(a, under))]
+    tries = [([], closed_in(a, ground))]
     for far in (8, 14, 22, 30):
         J = joins(strokes, far)
-        tries.append((J, closed_in(draw(base + J, w), under)))
+        tries.append((J, closed_in(draw(base + J, w), ground)))
     most = max(f.sum() for _, f in tries)
-    gain = most - tries[0][1].sum() >= 40                  # gaps are closed only when that shuts in more of the letter
+    gain = most - tries[0][1].sum() >= 40                  # gaps are closed only when that shuts in more of the symbol
     J, f = next(t for t in tries if t[1].sum() >= .9 * most) if gain else tries[0]
     solid = draw(base + J, w) | f
-    kind = 'outline' if f.sum() > .35 * solid.sum() else 'filled in' if (solid & under).sum() > .5 * under.sum() or max(s['w'] for s in strokes) >= 6 else 'lines'
-    return solid, dict(drawn_as=kind, gaps_closed=len(J), closing_lines=[[[round(float(v), 1) for v in p] for p in z] for z, _ in J], one_symbol=True, meant_area=int(solid.sum()), drawn_area=int(a.sum()))
+    sq = swept(strokes, ground)
+    hatched = sq is not None
+    if hatched:
+        solid, J = sq[0] | a, []
+    elif f.sum() < .35 * solid.sum() and (a & ground).sum() < .85 * a.sum() and fuse(solid, 6).sum() > 1.5 * solid.sum():         # a dense scribble with no clear sweeps
+        hatched, solid = True, fuse(solid, 6)
+    kind = 'squiggle' if hatched else 'outline' if f.sum() > .35 * solid.sum() else 'filled in' if max(s['w'] for s in strokes) >= 6 or (solid & ground).sum() > .5 * ground.sum() else 'lines'
+    near = ground & (nd.distance_transform_edt(~solid) <= 6)
+    p, r = (solid & ground).sum() / max(1, solid.sum()), (solid & ground).sum() / max(1, near.sum())
+    exact = float(2 * p * r / (p + r)) if p + r else 0.    # how closely it follows the ink, 0 to 1
+    t = 1.5 + 4.5 * (1 - exact)                            # the rougher the sketch, the softer its limits
+    if sq:
+        t = max(t, min(7, sq[1]['spacing'] / 4))           # wide zigzags say less exactly where the symbol ends
+    far = nd.distance_transform_edt(solid) - nd.distance_transform_edt(~solid)
+    if kind == 'lines':                                    # a line through the middle of a stroke: the stroke reaches some way to each side
+        far, t = far + 5, max(t, 3)
+    area = 1 / (1 + np.exp(-far / t))
+    # the usual way: scribbling INSIDE the letter's own strokes, as if colouring it in. the scribble then stands for the full width of the
+    # stroke it runs in, through the ink, and the symbol ends about where the scribble ends. the pen runs through the middle of the ink there,
+    # not along its edge as in an outline
+    deep = nd.distance_transform_edt(ground)
+    half = float(np.percentile(deep[a], 90)) if (a & ground).any() else 0.                    # half the width of the pen stroke there
+    inside = (a & ground).sum() >= max(12, .7 * a.sum()) and deep[a].mean() >= .3 * half
+    if kind == 'outline' and J and not inside:              # lines that only close over wide gaps, and run in the ink: strokes, not an outline
+        inside = (a & ground).sum() >= .7 * a.sum() and max(np.hypot(*(np.array(z[0]) - z[1])) for z, _ in J) > 14
+    if inside:
+        solid, J, kind = a, [], 'scribble inside' if sq or turning(strokes) >= 2 else 'line inside'
+        reach = 1.3 * half + 1.5
+        d = along(solid & ground, ground, reach + 8)
+        t = 1.5
+        area = np.where(ground, 1 / (1 + np.exp(-(reach - d) / t)), np.where(solid, .5, .5 * np.exp(-nd.distance_transform_edt(~solid) / 2)))
+    return solid, area, dict(drawn_as=kind, inside_the_ink=bool(inside), exactness=round(exact, 2), limits_soft_by=round(t, 1), gaps_closed=len(J), closing_lines=[[[round(float(v), 1) for v in p] for p in z] for z, _ in J], one_symbol=True, **(dict(squiggle=sq[1]) if sq else {}))
+
+
+def meant(drawings, ink, taken=()):
+    """drawings: a list of stroke lists [{'w': width, 'p': [[x, y], ...]}, ...], all on one shape; ink: polygons of the ink underneath;
+    taken: polygon lists of loose shapes already laid on the ink. gives for each drawing (drawn, area, ink, facts)"""
+    if not drawings:
+        return []
+    ground = under(ink, wide(drawings, ink))
+    R = [one(g, ground) for g in drawings]
+    rival = [.75 * under(q, ground.shape[1]) for q in taken]  # a laid shape holds its ink unless a drawing clearly claims it
+    out = []
+    for n, (solid, area, facts) in enumerate(R):
+        others = np.max([r[1] for m, r in enumerate(R) if m != n] + rival + [np.zeros_like(area)], 0)
+        got = ground & (area >= .35) & (area >= others)
+        k, c = nd.label(got, np.ones((3, 3)))              # crumbs at the edge are not part of it
+        size = np.bincount(k.ravel())
+        for q in range(1, c + 1):
+            if size[q] < .04 * got.sum():
+                got &= k != q
+        rest, c = nd.label(ground & ~got, np.ones((3, 3)))   # a small tip that hangs on this symbol alone is part of it
+        for q in range(1, c + 1):
+            tip = rest == q
+            if tip.sum() < .15 * got.sum() and others[tip].max() < .2 and (nd.binary_dilation(tip, np.ones((3, 3))) & got).any():
+                got |= tip
+        facts.update(shape_from='ink' if got.sum() >= 30 else 'no ink of ours here: use the area only', ink_area=int(got.sum()), drawn_area=int(solid.sum()), drawn_off_ink=round(float((solid & ~ground).sum() / max(1, solid.sum())), 2))
+        out.append((solid, np.round(area * 255).astype(np.uint8), got, facts))
+    return out
+
+
+def tilted(P, lo, hi, k):
+    """the outline seen in perspective through its four moved corners (top left, top right, bottom right, bottom left); an even blend where they cross over"""
+    a, b, c, d = np.array([lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]], float) + k
+    s, u, v = a - b + c - d, b - c, d - c
+    e = u[0] * v[1] - v[0] * u[1]
+    g, h = ((s[0] * v[1] - v[0] * s[1]) / e, (u[0] * s[1] - s[0] * u[1]) / e) if abs(e) > 1e-6 else (-9, -9)
+    out = []
+    for p in P:
+        x, y = ((p - lo) / np.maximum(hi - lo, 1e-6)).T[:, :, None]
+        if min(1, 1 + g, 1 + h, 1 + g + h) > .12:
+            out.append(((b - a + g * b) * x + (d - a + h * d) * y + a) / (g * x + h * y + 1))
+        else:
+            out.append((1 - x) * (1 - y) * a + x * (1 - y) * b + x * y * c + (1 - x) * y * d)
+    return out
+
+
+def points(d, q=None):
+    """an outline, moved, turned and resized as the player left it"""
+    P = [np.array([list(map(float, z.split())) for z in p.split('L')]) for p in d.replace('Z', '').split('M') if p]
+    if q:
+        A = np.concatenate(P)
+        c, r = (A.min(0) + A.max(0)) / 2, np.deg2rad(q.get('r', 0))
+        if q.get('k'):                                     # corners pulled by themselves: the shape tilts in perspective
+            P = tilted(P, A.min(0), A.max(0), np.array(q['k'], float))
+        T = np.array([[np.cos(r), -np.sin(r)], [np.sin(r), np.cos(r)]]) @ np.diag([q.get('sx', 1), q.get('sy', 1)])
+        P = [(p - c) @ T.T + c + [q['x'], q['y']] for p in P]
+    return P
+
+
+def review(answer, ink, lib):
+    """what the game shows on Review: for every piece and drawing the ink it takes, and for drawings the soft area too, as small grey pictures.
+    ink: the outline of the shape; lib: loose shape -> outline"""
+    def png(a):
+        b = io.BytesIO()
+        Image.fromarray(a).save(b, 'PNG')
+        return 'data:image/png;base64,' + base64.b64encode(b.getvalue()).decode()
+    gs, ps = answer.get('drawings', []), answer.get('pieces', [])
+    for g in gs:
+        for s in g['strokes']:
+            if not 0 < s['w'] < 200 or not s['p'] or max(abs(v) for p in s['p'] for v in p) > 2000 or len(s['p']) > 20000:
+                raise ValueError('out of bounds')
+    P = points(ink)
+    laid = [points(lib[q['i']], q) for q in ps]
+    R = meant([g['strokes'] for g in gs], P, laid)
+    ground = under(P, wide([g['strokes'] for g in gs], P))
+    claim = np.max([r[1] for r in R], 0) / 255 if R else np.zeros(ground.shape)
+    out, taken = [], np.zeros_like(ground)
+    for q, z in zip(ps, laid):
+        got = under(z, ground.shape[1]) & ground & (claim <= .75)
+        taken |= got
+        out.append(dict(kind='piece', color=q['color'], group=q.get('g', 0), some=bool(got.any()), ink=png(got.astype(np.uint8) * 255)))
+    for g, (_, area, got, f) in zip(gs, R):
+        taken |= got
+        out.append(dict(kind=f['drawn_as'], color=g['color'], group=g.get('g', 0), some=f['shape_from'] == 'ink', ink=png(got.astype(np.uint8) * 255), area=png(area)))
+    return dict(x=-X0, y=-Y0, w=ground.shape[1], h=H, left=round(1 - float(taken.sum() / max(1, ground.sum())), 2), symbols=out)

@@ -9,42 +9,14 @@ training/marks.tsv       shapes marked: similar, no (not this one), none like th
                          away together; not a claim that they are one letter)
 training/line-images/    ink of each solved shape, black on white, with its letters in a .gt.txt beside it (needs named shapes;
                          the form kraken and other line readers train on)
-training/drawings.npz    every drawing as the solid letter that was meant: gaps closed, outlines filled (see meant.py)
+training/drawings.npz    what each drawing means (see meant.py). a drawing is a rough sign of where a symbol is, not its shape. area: how likely
+                         each place belongs to it, 0 to 255; ink: the ink it points to, use this as the shape; drawn: the sketch itself
 training/letters.npz     masks and letters of every piece, for small models that run without a graphics card
 """
 import csv, gzip, json, os, sqlite3, sys
 import numpy as np
 from PIL import Image, ImageDraw
-from meant import meant
-
-
-def tilted(P, lo, hi, k):
-    """the outline seen in perspective through its four moved corners (top left, top right, bottom right, bottom left); an even blend where they cross over"""
-    a, b, c, d = np.array([lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]], float) + k
-    s, u, v = a - b + c - d, b - c, d - c
-    e = u[0] * v[1] - v[0] * u[1]
-    g, h = ((s[0] * v[1] - v[0] * s[1]) / e, (u[0] * s[1] - s[0] * u[1]) / e) if abs(e) > 1e-6 else (-9, -9)
-    out = []
-    for p in P:
-        x, y = ((p - lo) / np.maximum(hi - lo, 1e-6)).T[:, :, None]
-        if min(1, 1 + g, 1 + h, 1 + g + h) > .12:
-            out.append(((b - a + g * b) * x + (d - a + h * d) * y + a) / (g * x + h * y + 1))
-        else:
-            out.append((1 - x) * (1 - y) * a + x * (1 - y) * b + x * y * c + (1 - x) * y * d)
-    return out
-
-
-def points(d, q=None):
-    """an outline, moved, turned and resized as the player left it"""
-    P = [np.array([list(map(float, z.split())) for z in p.split('L')]) for p in d.replace('Z', '').split('M') if p]
-    if q:
-        A = np.concatenate(P)
-        c, r = (A.min(0) + A.max(0)) / 2, np.deg2rad(q.get('r', 0))
-        if q.get('k'):                                     # corners pulled by themselves: the shape tilts in perspective
-            P = tilted(P, A.min(0), A.max(0), np.array(q['k'], float))
-        T = np.array([[np.cos(r), -np.sin(r)], [np.sin(r), np.cos(r)]]) @ np.diag([q.get('sx', 1), q.get('sy', 1)])
-        P = [(p - c) @ T.T + c + [q['x'], q['y']] for p in P]
-    return P
+from meant import meant, points
 
 
 def mask(P, w, s=.64, top=-105, h=128, pad=0):
@@ -90,12 +62,13 @@ def main():
             Y.append(p['letter'])
             L.append([i, at, m['page'], m['line'], m['place_in_line'], n] + list(p.values()))
         letters = ''.join(p['letter'] for p in pc)
+        means = meant([d['strokes'] for d in a.get('drawings', [])], points(INK[i][3]), [points(LIB[q['i']][2], q) for q in a.get('pieces', [])])
         for n, d in enumerate(a.get('drawings', []), 1):
             z = [u for s in d['strokes'] for u in s['p']]
-            solid, d['meant'] = meant(d['strokes'], points(INK[i][3]))
-            SOLID.append(solid)
+            d['meant'] = means[n - 1][3]
+            SOLID.append(means[n - 1][:3])
             WHICH.append([i, n])
-            DR.append([i, at, m['page'], m['line'], m['place_in_line'], n, d.get('g', 0), len(d['strokes']), d['meant']['drawn_as'], d['meant']['gaps_closed'], round(x0 + min(u[0] for u in z) * t), round(x0 + max(u[0] for u in z) * t), d.get('changed', '')])
+            DR.append([i, at, m['page'], m['line'], m['place_in_line'], n, d.get('g', 0), len(d['strokes']), d['meant']['drawn_as'], d['meant']['exactness'], round(x0 + min(u[0] for u in z) * t), round(x0 + max(u[0] for u in z) * t), d.get('changed', '')])
         for kind, key in (('similar', 'similar_to'), ('no', 'not_these'), ('none like this', 'less_like')):
             MK += [[kind, i, z.get('at', at), m['page'], m['line'], m['place_in_line'], z['i'], LIB[z['i']][0], z.get('fit'), ''] for z in a.get(key, [])]
         for n, g in enumerate(a.get('folded', []), 1):
@@ -109,15 +82,16 @@ def main():
     with open(os.path.join(O, 'answers.jsonl'), 'w', encoding='utf8') as f:
         f.writelines(json.dumps(r, ensure_ascii=False) + '\n' for r in rows)
     for name, head, body in (('letters', 'id date page line place_in_line number letter shape x y width_times height_times turned corners_moved group page_x0 page_x1', L),
-                             ('drawings', 'id date page line place_in_line drawing group strokes drawn_as gaps_closed page_x0 page_x1 changed', DR),
+                             ('drawings', 'id date page line place_in_line drawing group strokes drawn_as exactness page_x0 page_x1 changed', DR),
                              ('marks', 'mark id date page line place_in_line shape letter fit_percent fold', MK)):
         with open(os.path.join(O, name + '.tsv'), 'w', encoding='utf8', newline='') as f:
             u = csv.writer(f, delimiter='\t')
             u.writerow(head.split())
             u.writerows(body)
     np.savez_compressed(os.path.join(O, 'letters.npz'), masks=np.array(X, bool).reshape(-1, 128, 320), letters=np.array(Y, dtype=str))
-    w = max([z.shape[1] for z in SOLID] + [1])
-    np.savez_compressed(os.path.join(O, 'drawings.npz'), masks=np.array([np.pad(z, ((0, 0), (0, w - z.shape[1]))) for z in SOLID], bool).reshape(-1, 300, w), which=np.array(WHICH, int).reshape(-1, 2), zero_at=[150, 140], units_per_line_pitch=100)
+    w = max([z[0].shape[1] for z in SOLID] + [1])
+    alike = lambda n, t: np.array([np.pad(z[n], ((0, 0), (0, w - z[n].shape[1]))) for z in SOLID], t).reshape(-1, 300, w)
+    np.savez_compressed(os.path.join(O, 'drawings.npz'), drawn=alike(0, bool), area=alike(1, np.uint8), ink=alike(2, bool), which=np.array(WHICH, int).reshape(-1, 2), zero_at=[150, 140], units_per_line_pitch=100)
     print(f'{len(rows)} finished shapes, {len(L)} pieces, {len(DR)} drawings, {len(MK)} marks, {pairs} image and text pairs, in {O}')
 
 

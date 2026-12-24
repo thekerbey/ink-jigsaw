@@ -23,6 +23,14 @@ DB, LOCK = os.path.join(P, 'answers.sqlite'), threading.Lock()
 HOSTS = {f'localhost:{A.port}', f'127.0.0.1:{A.port}', *A.allow}
 
 
+def shape(i, N={}):
+    """full outlines for Review; read at the first use"""
+    if not N:
+        J = json.loads(gzip.decompress(SHAPES))
+        N.update(ink={s[0]: s[3] for s in J['shapes']}, lib={k: l[2] for k, l in zip(J['ids'], J['lib'])})
+    return N['ink'][i], N['lib']
+
+
 def db():
     c = sqlite3.connect(DB, timeout=20)
     c.execute('create table if not exists answers(n integer primary key autoincrement, id integer, at text, page text, line integer, place_in_line integer, how text, letters text, answer text)')
@@ -76,10 +84,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         n = int(self.headers.get('Content-Length') or 0)
-        if not self.ours() or self.path != '/save' or not 0 < n < 2_000_000 or 'json' not in self.headers.get('Content-Type', ''):
+        if not self.ours() or self.path not in ('/save', '/review') or not 0 < n < 2_000_000 or 'json' not in self.headers.get('Content-Type', ''):
             return self.out(b'{}', code=403)
+        body = self.rfile.read(n)
+        if self.path == '/review':                               # shows how a drawing will be read; keeps nothing
+            try:
+                from meant import review
+                d = json.loads(body)
+                with LOCK:
+                    s = shape(int(d['id']))
+                return self.out(json.dumps(review(d['answer'], *s)).encode())
+            except Exception as e:
+                return self.out(json.dumps({'error': type(e).__name__}).encode(), code=400)
         try:
-            d = json.loads(self.rfile.read(n))
+            d = json.loads(body)
             i, a = int(d['id']), d['answer']
             m, how = META[str(i)], str(a['how'])
             if how in ('draft', 'unfinished'):
