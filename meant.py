@@ -309,6 +309,19 @@ def apart(strokes, ground):
     return list(G.values())
 
 
+def arranged(pieces, means, S, ground):
+    """for the export: the arrangements of an answer. pieces: polygons of the laid shapes; means and S: from meant and symbols_in. gives the ways (numbers:
+    pieces first, then drawings), the same with names and equal weights, how much each symbol weighs, and which drawings lie on top of each other"""
+    P = [under(p, ground.shape[1]) for p in pieces]
+    A = P + [z[2] | z[4] for z in means]
+    names = [dict(piece=n + 1) for n in range(len(P))] + [dict(drawing=s[0] + 1, part=s[1] + 1) for s in S]
+    W = ways(A)
+    held = [round(sum(v in w for w in W) / len(W), 3) for v in range(len(A))]
+    n = len(P)
+    clash = {(S[i][0], S[j][0]) for j in range(len(S)) for i in range(j) if on_top(A[n + i], A[n + j])}
+    return W, [dict(weight=round(1 / len(W), 3), symbols=[names[v] for v in w]) for w in W], held, clash
+
+
 def symbols_in(drawings, ink, around=(), agreed=()):
     """every colour, taken apart into the symbols it seems to hold: [(number of the drawing, part, strokes, how we know), ...]. agreed: drawings whose reading the player was shown and called correct"""
     if not drawings:
@@ -361,7 +374,7 @@ def spine(p):
     return even(q)
 
 
-def maybe_one(drawings, ground):
+def maybe_one(drawings, ground, apart_=()):
     """the player can be wrong too. two colours whose strokes run on into each other may still be one symbol that was broken up, for instance where the ink
     has faded. this looks at the player's own strokes; whether our ink agrees is given beside it. nothing is changed, it is only noted"""
     k, _ = nd.label(ground, np.ones((3, 3)))
@@ -379,7 +392,7 @@ def maybe_one(drawings, ground):
     for i in range(len(L)):
         for j in range(i):
             both = np.concatenate(L[i] + L[j])
-            if np.ptp(both[:, 0]) > 80 or np.ptp(both[:, 1]) > 130:
+            if (j, i) in apart_ or np.ptp(both[:, 0]) > 80 or np.ptp(both[:, 1]) > 130:
                 continue
             best = None
             for a in L[i]:
@@ -456,6 +469,36 @@ def unseen(strokes, ground):
     return o
 
 
+def on_top(a, b):
+    """do two symbols lie on top of each other, rather than touch? then the player offers them as alternatives. strokes are
+    thin and nobody lays them exactly, so both are taken a little wider first"""
+    if min(a.sum(), b.sum()) < 12 or not (np.any(a, 0) & np.any(b, 0)).any():
+        return False
+    a, b = nd.distance_transform_edt(~a) <= 4, nd.distance_transform_edt(~b) <= 4
+    return bool((a & b).sum() >= .62 * min(a.sum(), b.sum()))
+
+
+def ways(masks, most=12):
+    """symbols put on top of each other are alternatives: the player is not sure and says that each could be right. gives every way to lay the
+    symbols side by side without two on top of each other, as lists of numbers. all of them are equally valid"""
+    n = len(masks)
+    clash = [{j for j in range(n) if j != i and on_top(masks[i], masks[j])} for i in range(n)]
+    out = []
+
+    def grow(r, p, x):                                     # Bron and Kerbosch, on the pairs that go together
+        if len(out) >= most:
+            return
+        if not p and not x:
+            out.append(sorted(r))
+            return
+        for v in sorted(p):
+            ok = set(range(n)) - clash[v] - {v}
+            grow(r | {v}, p & ok, x & ok)
+            p, x = p - {v}, x | {v}
+    grow(set(), set(range(n)), set())
+    return sorted(out) or [[]]
+
+
 def meant(drawings, ink, taken=(), around=()):
     """drawings: a list of stroke lists [{'w': width, 'p': [[x, y], ...]}, ...], all on one shape; ink: polygons of the ink underneath;
     taken: polygon lists of loose shapes already laid on the ink; around: (id, polygons) of the neighbouring ink, which may be marked as well.
@@ -464,10 +507,13 @@ def meant(drawings, ink, taken=(), around=()):
         return []
     ground, parts = scene(drawings, ink, around)
     R = [one(g, ground) for g in drawings]
-    rival = [.75 * under(q, ground.shape[1]) for q in taken]  # a laid shape holds its ink unless a drawing clearly claims it
+    laid = [under(q, ground.shape[1]) for q in taken]
+    spot = [r[1] >= .5 for r in R]
     out = []
     for n, (solid, area, facts, _) in enumerate(R):
-        others = np.max([r[1] for m, r in enumerate(R) if m != n] + rival + [np.zeros_like(area)], 0)
+        # neighbours share the ink between them; alternatives, lying on top of each other, each keep all of it. a laid shape holds its ink
+        # unless a drawing clearly claims it
+        others = np.max([r[1] for m, r in enumerate(R) if m != n and not on_top(spot[n], spot[m])] + [.75 * z for z in laid if not on_top(spot[n], z)] + [np.zeros_like(area)], 0)
         got = ground & (area >= .35) & (area >= others)
         k, c = nd.label(got, np.ones((3, 3)))              # crumbs at the edge are not part of it
         size = np.bincount(k.ravel())
@@ -551,17 +597,19 @@ def review(answer, ink, lib, around=()):
     ground, parts = scene([g['strokes'] for g in gs], P, around)
     own = parts[0][1]
     ask = [dict(drawing=n, split=h) for n, g in enumerate(gs) if not g.get('ok') for h in [hard(g['strokes'], ground, parts)] if h is not None]
-    claim = np.max([r[1] for r in R], 0) / 255 if R else np.zeros(ground.shape)
-    out, taken = [], np.zeros_like(ground)
+    out, full, taken = [], [], np.zeros_like(ground)
     for q, z in zip(ps, laid):
-        got = under(z, ground.shape[1]) & ground & (claim <= .75)
+        z = under(z, ground.shape[1])                      # a laid shape is read as the shape it is
+        got = z & ground
+        full.append(z)
         taken |= got
-        out.append(dict(kind='piece', color=q['color'], group=q.get('g', 0), some=bool(got.any()), **letter(got)))
+        out.append(dict(kind='piece', color=q['color'], group=q.get('g', 0), some=bool(got.any()), **letter(z)))
     used, spare = {g['color'] for g in gs} | {q['color'] for q in ps}, []
     for (n, k, _, _), (_, area, got, f, added) in zip(S, R):
         g = gs[n]
         if k and not spare:
             spare = [c for c in HUES if c not in used] or list(HUES)
         taken |= got
+        full.append(got | added)
         out.append(dict(kind=f['drawn_as'], color=spare.pop(0) if k else g['color'], guess=bool(k), group=g.get('g', 0), some=f['shape_from'] != 'no ink of ours here: use the area only', added=bool(added.any()), **letter(got | added)))
-    return dict(x=-X0, y=-Y0, w=ground.shape[1], h=H, left=round(1 - float((taken & own).sum() / max(1, own.sum())), 2), symbols=out, ask=ask)
+    return dict(x=-X0, y=-Y0, w=ground.shape[1], h=H, left=round(1 - float((taken & own).sum() / max(1, own.sum())), 2), symbols=out, ways=ways(full), ask=ask)

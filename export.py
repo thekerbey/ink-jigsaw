@@ -7,6 +7,8 @@ training/letters.tsv     one row per loose shape put on the ink: where, how larg
 training/drawings.tsv    one row per drawing (its strokes are in answers.jsonl)
 training/neighbours.tsv  marks put on the ink around the shape that was asked for: which piece of ink, and what
 training/not_seen.tsv    marks where the program found no ink: the player may be showing something it missed
+                         answers.jsonl also gives arrangements: symbols put on top of each other are alternatives, every way equally valid. letters are then
+                         written ab/cb, no image and text pair is made, and letters.npz gives each piece its weight
 training/maybe_one.tsv   two colours whose strokes run on into each other: the answer stands, but they may be one symbol
 training/marks.tsv       shapes marked: similar, no (not this one), none like this (its lookalikes cleared out), folded (only tidied
                          away together; not a claim that they are one letter)
@@ -21,7 +23,7 @@ training/letters.npz     masks and letters of every piece, for small models that
 import csv, gzip, json, os, sqlite3, sys
 import numpy as np
 from PIL import Image, ImageDraw
-from meant import alone, hard, maybe_one, meant, points, readings, scene, symbols_in, under, unseen, whose
+from meant import alone, arranged, hard, maybe_one, meant, points, readings, scene, symbols_in, under, unseen, whose
 
 
 def mask(P, w, s=.64, top=-105, h=128, pad=0):
@@ -51,6 +53,7 @@ def main():
     os.makedirs(os.path.join(O, 'line-images'), exist_ok=True)
     for f in os.listdir(os.path.join(O, 'line-images')):
         os.remove(os.path.join(O, 'line-images', f))
+    LW = []
     rows, L, DR, MK, X, Y, SOLID, WHICH, pairs = [], [], [], [], [], [], [], [], 0
     for i, at, how, ans in R:
         a, m = json.loads(ans), M[str(i)]
@@ -60,12 +63,15 @@ def main():
         ln, lines = {j: l for j, l, _ in NEAR.get(str(i), [])}, [d['strokes'] for d in a.get('drawings', [])]
         everything, parts = scene(lines, ink_, around)
         S = symbols_in(lines, ink_, around, {n for n, g in enumerate(a.get('drawings', [])) if g.get('ok')})                # one colour may hold several symbols
-        runs = maybe_one(lines, everything)
-        ways = readings(S, runs, {n + 1 for n, l in enumerate(lines) if hard(l, everything, parts) is not None})
-        ONCE += [[i, at, m['page'], m['line'], *o['drawings'], o['gap'], o['bend'], o['our_ink_is_one_piece']] for o in runs]
         for n, l in enumerate(lines, 1):
             UN += [[i, at, m['page'], m['line'], n, u['stroke'], round(x0 + u['box'][0] * t), round(x0 + u['box'][2] * t), *u['box'], u['off_our_ink']] for u in unseen(l, everything)]
         means = meant([s[2] for s in S], ink_, [points(LIB[q['i']][2], q) for q in a.get('pieces', [])], around)
+        # symbols put on top of each other are alternatives, all equally valid
+        every = a.get('pieces', [])
+        W, arr, held, clash = arranged([points(LIB[q['i']][2], q) for q in every], means, S, everything)
+        runs = maybe_one(lines, everything, clash)
+        ways = readings(S, runs, {n + 1 for n, l in enumerate(lines) if hard(l, everything, parts) is not None})
+        ONCE += [[i, at, m['page'], m['line'], *o['drawings'], o['gap'], o['bend'], o['our_ink_is_one_piece']] for o in runs]
         seen = [whose(under(points(LIB[q['i']][2], q), everything.shape[1]) & everything, parts) for q in a.get('pieces', [])]
         mine = lambda on: not on or any(r['shape'] == 0 and r['share_of_mark'] >= .3 for r in on)
         for kind, l, on in [('piece', LIB[q['i']][0], s) for q, s in zip(a.get('pieces', []), seen)] + [('drawing', '', z[3]['on']) for z in means]:
@@ -80,7 +86,7 @@ def main():
         for q in a.get('pieces', []):
             P = points(LIB[q['i']][2], q)
             xs = np.concatenate(P)[:, 0]
-            pc.append(dict(letter=LIB[q['i']][0], shape=q['i'], x=q['x'], y=q['y'], width_times=q.get('sx', 1), height_times=q.get('sy', 1), turned=q.get('r', 0), corners_moved=q.get('k'), group=q.get('g', 0), page_x0=round(x0 + xs.min() * t), page_x1=round(x0 + xs.max() * t), _p=P))
+            pc.append(dict(letter=LIB[q['i']][0], weight=held[next(n for n, z in enumerate(every) if z is q)], shape=q['i'], x=q['x'], y=q['y'], width_times=q.get('sx', 1), height_times=q.get('sy', 1), turned=q.get('r', 0), corners_moved=q.get('k'), group=q.get('g', 0), page_x0=round(x0 + xs.min() * t), page_x1=round(x0 + xs.max() * t), _p=P))
         pc.sort(key=lambda p: p['page_x0'] + p['page_x1'], reverse=rtl)
         w = int(INK[i][2] * .64) + 34
         ink = mask(points(INK[i][3]), w, pad=16)
@@ -89,8 +95,11 @@ def main():
             v[:, :min(w, 320)] = (mask(p.pop('_p'), w, pad=16) & ink)[:, :320]
             X.append(v)
             Y.append(p['letter'])
+            LW.append(p['weight'])
             L.append([i, at, m['page'], m['line'], m['place_in_line'], n] + list(p.values()))
-        letters = ''.join(p['letter'] for p in pc)
+        own_ = {id(q) for q in a['pieces']}
+        at_x = lambda q: np.concatenate(points(LIB[q['i']][2], q))[:, 0].mean()
+        letters = '/'.join(dict.fromkeys(''.join(LIB[q['i']][0] for q in sorted((every[v] for v in w if v < len(every) and id(every[v]) in own_), key=at_x, reverse=rtl)) for w in W))
         drawings = [dict(a['drawings'][n], strokes=st, drawing=n + 1, part=k + 1, one_symbol_by=know) for n, k, st, know in S]
         for n, d in enumerate(drawings, 1):
             z = [u for s in d['strokes'] for u in s['p']]
@@ -104,15 +113,15 @@ def main():
             MK += [[kind, i, z.get('at', at), m['page'], m['line'], m['place_in_line'], z['i'], LIB[z['i']][0], z.get('fit'), ''] for z in a.get(key, [])]
         for n, g in enumerate(a.get('folded', []), 1):
             MK += [['folded', i, g['at'], m['page'], m['line'], m['place_in_line'], z['i'], LIB[z['i']][0], '', n] for z in g['shapes']]
-        rows.append(dict(id=i, date=at, result=how, letters=letters, **{k: v for k, v in m.items() if k != 'all_copies'}, pieces=pc, drawings=drawings, readings=ways, groups=a.get('groups', []), not_these=a.get('not_these', []), similar_to=a.get('similar_to', []), less_like=a.get('less_like', []), folded=a.get('folded', []), ink_covered_percent=a.get('covered'), all_copies=m['all_copies']))
-        if how == 'pieces' and pc and all(p['letter'] for p in pc):
+        rows.append(dict(id=i, date=at, result=how, letters=letters, **{k: v for k, v in m.items() if k != 'all_copies'}, pieces=pc, drawings=drawings, readings=ways, arrangements=arr, groups=a.get('groups', []), not_these=a.get('not_these', []), similar_to=a.get('similar_to', []), less_like=a.get('less_like', []), folded=a.get('folded', []), ink_covered_percent=a.get('covered'), all_copies=m['all_copies']))
+        if how == 'pieces' and pc and len(W) == 1 and all(p['letter'] for p in pc):
             f = os.path.join(O, 'line-images', str(i))
             Image.fromarray(np.where(ink, 0, 255).astype(np.uint8)).save(f + '.png')
             open(f + '.gt.txt', 'w', encoding='utf8').write(letters)
             pairs += 1
     with open(os.path.join(O, 'answers.jsonl'), 'w', encoding='utf8') as f:
         f.writelines(json.dumps(r, ensure_ascii=False) + '\n' for r in rows)
-    for name, head, body in (('letters', 'id date page line place_in_line number letter shape x y width_times height_times turned corners_moved group page_x0 page_x1', L),
+    for name, head, body in (('letters', 'id date page line place_in_line number letter weight shape x y width_times height_times turned corners_moved group page_x0 page_x1', L),
                              ('drawings', 'id date page line place_in_line drawing part one_symbol_by group strokes drawn_as exactness page_x0 page_x1 changed', DR),
                              ('neighbours', 'shown_with date page line piece kind letter share_of_piece share_of_mark', NB),
                              ('not_seen', 'shown_with date page line drawing stroke page_x0 page_x1 x0 y0 x1 y1 off_our_ink', UN),
@@ -122,7 +131,7 @@ def main():
             u = csv.writer(f, delimiter='\t')
             u.writerow(head.split())
             u.writerows(body)
-    np.savez_compressed(os.path.join(O, 'letters.npz'), masks=np.array(X, bool).reshape(-1, 128, 320), letters=np.array(Y, dtype=str))
+    np.savez_compressed(os.path.join(O, 'letters.npz'), masks=np.array(X, bool).reshape(-1, 128, 320), letters=np.array(Y, dtype=str), weight=np.array(LW, np.float32))
     w = max([z[0].shape[1] for z in SOLID] + [1])
     alike = lambda n, t: np.array([np.pad(z[n], ((0, 0), (0, w - z[n].shape[1]))) for z in SOLID], t).reshape(-1, 300, w)
     np.savez_compressed(os.path.join(O, 'drawings.npz'), drawn=alike(0, bool), area=alike(1, np.uint8), ink=alike(2, bool), added=alike(3, bool), which=np.array(WHICH, int).reshape(-1, 3), whole_symbol_weight=np.array(TRUST, np.float32), zero_at=[150, 140], units_per_line_pitch=100)
