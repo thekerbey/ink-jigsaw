@@ -60,6 +60,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             f = os.path.join(P, 'photos', m[1] + '.webp')
             if os.path.exists(f):
                 return self.out(open(f, 'rb').read(), 'image/webp', keep=True)
+        if p == '/history':                               # every commit, newest first
+            with LOCK:
+                c = db()
+                r = c.execute("select id, at, how, letters, answer from answers where how<>'skipped' order by n desc").fetchall()
+                c.close()
+            return self.out(json.dumps([dict(id=i, at=t, how=h, letters=l, answer=json.loads(a)) for i, t, h, l, a in r], ensure_ascii=False).encode())
         if p == '/answers':
             with LOCK:
                 c = db()
