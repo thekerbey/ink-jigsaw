@@ -23,11 +23,28 @@ DB, LOCK = os.path.join(P, 'answers.sqlite'), threading.Lock()
 HOSTS = {f'localhost:{A.port}', f'127.0.0.1:{A.port}', *A.allow}
 
 
+ONE = threading.Lock()
+
+
+def alphabet(N={}):
+    """every symbol of the book (near.py); read at the first use"""
+    with ONE:
+        if not N:
+            from near import Alphabet
+            f, rows = os.path.join(P, 'symbols.json.gz'), None
+            if not os.path.exists(f):                            # a project made before: its loose shapes are all there is
+                J = json.loads(gzip.decompress(SHAPES))
+                rows = [[k, str(k), 0, l[0], l[1], l[2]] for k, l in zip(J['ids'], J['lib'])]
+            N['a'] = Alphabet(f, rows)
+        return N['a']
+
+
 def shape(i, N={}):
     """full outlines for Review; read at the first use"""
     if not N:
+        from near import Shapes
         J = json.loads(gzip.decompress(SHAPES))
-        N.update(ink={s[0]: s[3] for s in J['shapes']}, lib={k: l[2] for k, l in zip(J['ids'], J['lib'])})
+        N.update(ink={s[0]: s[3] for s in J['shapes']}, lib=Shapes({k: l[2] for k, l in zip(J['ids'], J['lib'])}, alphabet()))
     return N['ink'][i], N['lib'], [(j, p) for j, _, p in around(i)]
 
 
@@ -103,9 +120,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         n = int(self.headers.get('Content-Length') or 0)
-        if not self.ours() or self.path not in ('/save', '/review') or not 0 < n < 2_000_000 or 'json' not in self.headers.get('Content-Type', ''):
+        if not self.ours() or self.path not in ('/save', '/review', '/near') or not 0 < n < 2_000_000 or 'json' not in self.headers.get('Content-Type', ''):
             return self.out(b'{}', code=403)
         body = self.rfile.read(n)
+        if self.path == '/near':                                 # the symbols of the book, the nearest first
+            try:
+                return self.out(gzip.compress(json.dumps(alphabet().ask(json.loads(body)), ensure_ascii=False, separators=(',', ':')).encode(), 5), packed=True)
+            except Exception as e:
+                return self.out(json.dumps({'error': type(e).__name__}).encode(), code=400)
         if self.path == '/review':                               # shows how a drawing will be read; keeps nothing
             try:
                 from meant import review
@@ -140,6 +162,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 if __name__ == '__main__':
     db().close()
+    threading.Thread(target=alphabet, daemon=True).start()
     http.server.ThreadingHTTPServer.allow_reuse_address = os.name != 'nt'
     s = http.server.ThreadingHTTPServer(('127.0.0.1', A.port), Handler)
     u = f'http://localhost:{A.port}/'

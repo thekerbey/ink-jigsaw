@@ -264,6 +264,8 @@ def main():
     lib = [[names.get(k, ''), A[face[k]]['w'], path(A[face[k]]['polys'])] for k in LIB]
     raw = json.dumps(dict(cfg=cfg, ids=LIB, lib=lib, shapes=shapes), ensure_ascii=False, separators=(',', ':')).encode()
     open(os.path.join(a.out, 'shapes.json.gz'), 'wb').write(gzip.compress(raw, 9))
+    every = [[k, str(k), len(M[k]), names.get(k, ''), A[face[k]]['w'], path(A[face[k]]['polys'])] for k in order]
+    open(os.path.join(a.out, 'symbols.json.gz'), 'wb').write(gzip.compress(json.dumps(every, ensure_ascii=False, separators=(',', ':')).encode(), 9))
     json.dump(meta, open(os.path.join(a.out, 'meta.json'), 'w', encoding='utf8'), ensure_ascii=False)
     with open(os.path.join(a.out, 'library.html'), 'w', encoding='utf8') as h:
         h.write('<!DOCTYPE html><meta charset="utf-8"><title>Loose shapes</title><style>body{font:14px system-ui;margin:20px}div{display:inline-block;width:92px;margin:5px;text-align:center}svg{height:74px;width:100%}</style><p>Every loose shape, with its symbol number and how many copies it stands for. To name them, write a file with lines of <b>number, tab, letter</b> and build again with --labels.</p>'

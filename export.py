@@ -42,6 +42,9 @@ def main():
     J = json.loads(gzip.decompress(open(os.path.join(here, 'shapes.json.gz'), 'rb').read()))
     M = json.load(open(os.path.join(here, 'meta.json'), encoding='utf8'))
     LIB = {i: l for i, l in zip(J['ids'], J['lib'])}
+    f = os.path.join(P, 'symbols.json.gz')                # shapes may also come from the whole alphabet of the book
+    for r in json.loads(gzip.decompress(open(f, 'rb').read())) if os.path.exists(f) else []:
+        LIB.setdefault(r[0], r[3:6])
     INK = {s[0]: s for s in J['shapes']}
     rtl = J['cfg']['dir'] == 'rtl'
     f = os.path.join(here, 'around.json.gz')

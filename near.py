@@ -1,0 +1,163 @@
+"""the alphabet of symbols that a book itself gives, those that stand only once as well, and which of them are nearest to a mark on the page.
+nearness is made of overlap, form (spread, slant, skewness, kurtosis, size, place on the line) and how often two letters are taken for each other in this book.
+symbols that look alike stand in one family, whatever letters they may be"""
+import base64, collections, gzip, hashlib, json, os, re, threading
+import numpy as np
+from PIL import Image, ImageDraw
+S, N, ALIKE = .55, 64, .5
+MIX = .45, .35, .2
+BITS = np.array([bin(i).count('1') for i in range(256)], np.uint8)
+count = (lambda a: np.bitwise_count(a)) if hasattr(np, 'bitwise_count') else (lambda a: BITS[a])
+
+
+def outline(d):
+    return [[tuple(map(float, q.split())) for q in p.split('L')] for p in d.replace('Z', '').split('M') if p.strip()]
+
+
+def absolute(d):
+    """outlines may be written in steps (m, l, h, v) or in full; gives the polygons"""
+    if re.fullmatch(r'[MLZ\d\s.,-]*', d):
+        return outline(d.replace(',', ' '))
+    out, x, y = [], 0., 0.
+    for c, q in re.findall(r'([a-zA-Z])([^a-zA-Z]*)', d):
+        v = [float(z) for z in re.findall(r'-?(?:\d+\.?\d*|\.\d+)', q)]
+        if c in 'zZ':
+            x, y = out[-1][0]
+            continue
+        for k in range(0, len(v), 1 if c in 'hHvV' else 2):
+            a = v[k:k + 2]
+            if c in 'hH':
+                x = a[0] + (x if c == 'h' else 0)
+            elif c in 'vV':
+                y = a[0] + (y if c == 'v' else 0)
+            else:
+                x, y = (x + a[0], y + a[1]) if c.islower() else a
+            if c in 'mM' and k == 0:
+                out.append([])
+            out[-1].append((x, y))
+    return out
+
+
+def picture(P):
+    """the ink of a shape, middle on middle, and the height of its middle on the line"""
+    q = np.concatenate([np.array(p) for p in P])
+    c = (q.min(0) + q.max(0)) / 2
+    a = np.zeros((N, N), bool)
+    for p in P:
+        if len(p) > 2:
+            im = Image.new('1', (N, N))
+            ImageDraw.Draw(im).polygon([((x - c[0]) * S + N / 2 - .5, (y - c[1]) * S + N / 2 - .5) for x, y in p], fill=1)
+            a ^= np.asarray(im)
+    return a, c[1]
+
+
+def form(A, cy):
+    """the form of masks in numbers: spread, slant, skewness and kurtosis across and down, size, fullness, and where they stand between the lines"""
+    A = np.asarray(A, np.float32).reshape(-1, N, N)
+    n = np.maximum(A.sum((1, 2)), 1)
+    t = np.arange(N, dtype=np.float32)
+    X, Y = A.sum(1), A.sum(2)
+    dx, dy = t - (X @ t / n)[:, None], t - (Y @ t / n)[:, None]
+    m = lambda q, d, k: (q * d ** k).sum(1) / n
+    a, b = np.maximum(m(X, dx, 2), .1), np.maximum(m(Y, dy, 2), .1)
+    xy = np.einsum('nyx,ny,nx->n', A, dy, dx) / n
+    w, h = [np.where(q.any(1), N - 1 - (q[:, ::-1] > 0).argmax(1) - (q > 0).argmax(1), 0) for q in (X, Y)]
+    return np.stack([a ** .5, b ** .5, xy / (a * b) ** .5, m(X, dx, 3) / a ** 1.5, m(Y, dy, 3) / b ** 1.5, np.minimum(6, m(X, dx, 4) / a ** 2), np.minimum(6, m(Y, dy, 4) / b ** 2), w, h,
+                     n / ((w + 1) * (h + 1)), np.asarray(cy, np.float32).reshape(-1) / 8], 1).astype(np.float32)
+
+
+class Shapes(dict):
+    """outlines by number: those given, and any other from the alphabet, written out in full"""
+    def __init__(self, given, alphabet):
+        super().__init__(given)
+        self.a = alphabet
+
+    def __missing__(self, i):
+        self[i] = ''.join('M' + 'L'.join(f'{x:g} {y:g}' for x, y in p) + 'Z' for p in absolute(self.a.rows[self.a.at[i]][5]))
+        return self[i]
+
+
+class Alphabet:
+    def __init__(self, path, rows=None):
+        """path: symbols.json.gz, rows of id, name, copies, letter or nothing, width, outline; the commonest first"""
+        raw = open(path, 'rb').read() if rows is None else json.dumps(rows).encode()
+        self.rows = json.loads(gzip.decompress(raw)) if rows is None else rows
+        self.at = {r[0]: n for n, r in enumerate(self.rows)}
+        self.lock, self.kept = threading.Lock(), collections.OrderedDict()
+        key, f = hashlib.sha256(raw + open(__file__, 'rb').read()).hexdigest()[:16], path + '.npz'
+        if os.path.exists(f):
+            z = np.load(f)
+            if str(z['key']) == key:
+                self.P, self.F, self.dev, self.who = z['P'], z['F'], z['dev'], z['who']
+                self.sizes()
+                return
+        q = [picture(absolute(r[5])) for r in self.rows]
+        A = np.stack([a for a, _ in q])
+        self.P = np.packbits(A.reshape(len(A), -1), 1)
+        self.F = np.concatenate([form(A[k:k + 2000], [c for _, c in q[k:k + 2000]]) for k in range(0, len(A), 2000)])
+        self.dev = np.maximum(self.F.std(0), 1e-3)
+        self.sizes()
+        # families: the commonest symbol opens one, and every symbol too unlike all heads so far opens one more; each goes to the head it is most like
+        best, self.who = np.full(len(A), -1., np.float32), np.zeros(len(A), int)
+        for n in range(len(A)):
+            if best[n] < ALIKE:
+                v = .55 * self.over(self.P[n]) + .45 * self.akin(self.F[n])
+                v[n] = 2
+                u = v > best
+                best[u], self.who[u] = v[u], n
+        np.savez(f, key=key, P=self.P, F=self.F, dev=self.dev, who=self.who)
+
+    def sizes(self):
+        self.size = np.sum(count(self.P), 1, dtype=np.int32)
+        self.let = np.array([r[3] or f'#{r[0]}' for r in self.rows], object)
+        self.named = np.array([bool(r[3]) for r in self.rows])
+
+    def over(self, p):
+        both = np.sum(count(self.P & p), 1, dtype=np.int32)
+        return both / np.maximum(self.size + int(count(p).sum()) - both, 1)
+
+    def akin(self, f):
+        return np.exp(-np.minimum(9, ((self.F - f) / self.dev) ** 2).mean(1))
+
+    def score(self, refs):
+        out = np.zeros(len(self.rows), np.float32)
+        for r in refs[:8]:
+            p = np.frombuffer(base64.b64decode(r['m']), np.uint8)
+            if len(p) != N * N // 8:
+                raise ValueError
+            shape = MIX[0] * self.over(p) + MIX[1] * self.akin(form(np.unpackbits(p).reshape(1, N, N), [float(r['cy'])])[0])
+            v = r.get('v') or {}
+            if any(k[:1] != '#' for k in v):                    # a symbol nobody has read yet is judged by its shape alone
+                s = np.where(self.named, shape + MIX[2] * np.array([v.get(x, 0) for x in self.let], np.float32), shape / (MIX[0] + MIX[1]))
+            else:
+                s = shape / (MIX[0] + MIX[1])
+            out = np.maximum(out, float(r.get('w', 1)) * s)
+        return out
+
+    def order(self, refs):
+        """families, the nearest first, each with its symbols, the nearest first"""
+        k = hashlib.sha256(json.dumps(refs, sort_keys=True).encode()).hexdigest()
+        with self.lock:
+            if k in self.kept:
+                return self.kept[k]
+        s = self.score(refs)
+        fam = collections.defaultdict(list)
+        for n in np.argsort(-s, kind='stable'):
+            fam[int(self.who[n])].append(int(n))
+        o = sorted(fam.items(), key=lambda z: -float(s[z[1][:2]].mean()))
+        with self.lock:
+            self.kept[k] = o
+            while len(self.kept) > 6:
+                self.kept.popitem(last=False)
+        return o
+
+    def ask(self, q):
+        """what the page asks for: symbols by number, more of one family, or the next families"""
+        if 'ids' in q:
+            return dict(symbols=[self.rows[self.at[int(i)]] for i in q['ids'][:500] if int(i) in self.at])
+        o = self.order(q['refs'])
+        if 'row' in q:
+            L, a = o[int(q['row'])][1], int(q['at'])
+            return dict(symbols=[self.rows[n] for n in L[a:a + 40]])
+        a = int(q.get('from', 0))
+        return dict(rows=len(o), symbols=len(self.rows), next=[dict(row=n, head=self.rows[h], size=len(L), first=[self.rows[z] for z in L[:12]]) for n, (h, L) in enumerate(o[a:a + 14], a)])
