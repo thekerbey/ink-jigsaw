@@ -51,6 +51,7 @@ python server.py projects/mybook --open
 - **Group**, with nothing marked, joins pieces and drawings on the ink that belong together.
 - **Review** shows how your pieces and drawings will be read before you save: the ink each letter takes, the area a drawing points to, and ink that nothing has claimed.
 - **Commit** saves and goes on. While you have done nothing the button says **Skip**, which saves nothing. Unfinished work stays in your browser until you commit.
+- To let people practise first, put an empty file named `practice` in the project folder. Commits are then marked as practice and left out of the export; delete the file to start for real.
 - The clock in the toolbar lists all your commits. Pick one to see it again, change it, and commit a new version; the old one is kept.
 - Ctrl and scroll zooms, or pinch on a phone. The ribbed wheel turns through all the shapes, round and round.
 

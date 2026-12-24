@@ -31,6 +31,11 @@ def shape(i, N={}):
     return N['ink'][i], N['lib']
 
 
+def practice():
+    """while a file named practice lies in the folder, commits are only practice: marked, and left out of the export"""
+    return os.path.exists(os.path.join(P, 'practice'))
+
+
 def db():
     c = sqlite3.connect(DB, timeout=20)
     c.execute('create table if not exists answers(n integer primary key autoincrement, id integer, at text, page text, line integer, place_in_line integer, how text, letters text, answer text)')
@@ -46,6 +51,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(b)))
         self.send_header('Cache-Control', 'private, max-age=31536000, immutable' if keep else 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
+        if practice():
+            self.send_header('X-Practice', '1')
         self.end_headers()
         self.wfile.write(b)
 
@@ -77,7 +84,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if p == '/answers':
             with LOCK:
                 c = db()
-                r = c.execute('select id, answer from answers where n in (select max(n) from answers group by id)').fetchall()
+                r = c.execute('select id, answer from answers where n in (select max(n) from answers where (? or coalesce(json_extract(answer,\'$.practice\'),0)=0) group by id)', (practice(),)).fetchall()
                 c.close()
             return self.out(json.dumps({i: json.loads(a) for i, a in r}, ensure_ascii=False).encode())
         self.out(b'not here', 'text/plain', 404)
@@ -99,6 +106,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             d = json.loads(body)
             i, a = int(d['id']), d['answer']
+            a.pop('practice', None)
+            if practice():
+                a['practice'] = 1
             m, how = META[str(i)], str(a['how'])
             if how in ('draft', 'unfinished'):
                 raise ValueError

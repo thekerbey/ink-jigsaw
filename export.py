@@ -38,7 +38,7 @@ def main():
     INK = {s[0]: s for s in J['shapes']}
     rtl = J['cfg']['dir'] == 'rtl'
     c = sqlite3.connect(os.path.join(here, 'answers.sqlite'))
-    R = c.execute("select id, at, how, answer from answers where n in (select max(n) from answers group by id) and how not in ('skipped', 'cleared') order by n").fetchall()
+    R = c.execute("select id, at, how, answer from answers where n in (select max(n) from answers where coalesce(json_extract(answer,'$.practice'),0)=0 group by id) and how not in ('skipped', 'cleared') order by n").fetchall()
     O = os.path.join(here, 'training')
     os.makedirs(os.path.join(O, 'line-images'), exist_ok=True)
     for f in os.listdir(os.path.join(O, 'line-images')):
