@@ -45,7 +45,7 @@ python server.py projects/mybook --open
 
 ## Play
 
-- **Drag** a loose shape onto the ink, and back to the shelf to take it off. Corners resize, the round handle turns. Unlock the small lock below a piece to squash or stretch it by its corners. The eye at the top opens a guide to every button.
+- **Drag** a loose shape onto the ink, and back to the shelf to take it off. Corners resize, the round handle turns. Unlock the small lock below a piece to squash or stretch it by its corners. The *i* in the toolbar opens a guide to every button.
 - **Draw** a letter yourself if nothing fits, and press Done. Each drawing is a separate shape with its own colour.
 - Around each loose shape: **✓** looks like this: it moves to the Yes box and more like it come up; **✗** not this one; **−** clear out its lookalikes; **+** mark it, then press **Group** to fold several into one and shorten the list.
 - **Group**, with nothing marked, joins pieces and drawings on the ink that belong together.
