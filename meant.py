@@ -291,15 +291,15 @@ def apart(strokes, ground):
     return list(G.values())
 
 
-def symbols_in(drawings, ink, around=(), one=()):
-    """every colour, taken apart into the symbols it seems to hold: [(number of the drawing, part, strokes, how we know), ...]. one: drawings the player said are one symbol"""
+def symbols_in(drawings, ink, around=(), agreed=()):
+    """every colour, taken apart into the symbols it seems to hold: [(number of the drawing, part, strokes, how we know), ...]. agreed: drawings whose reading the player was shown and called correct"""
     if not drawings:
         return []
     ground, _ = scene(drawings, ink, around)
     out = []
     for n, g in enumerate(drawings):
-        G = [list(range(len(g)))] if n in one else apart(g, ground)
-        out += [(n, k, [g[i] for i in q], 'the player said so' if n in one else 'its own colour' if len(G) == 1 else 'a guess from the spacing') for k, q in enumerate(G)]
+        G = apart(g, ground)
+        out += [(n, k, [g[i] for i in q], 'the player called this reading correct' if n in agreed else 'its own colour' if len(G) == 1 else 'a guess from the spacing') for k, q in enumerate(G)]
     return out
 
 
@@ -320,7 +320,7 @@ def hard(strokes, ground, parts):
             c = np.flatnonzero(a.any(0))
             hit.append((c[0], c[-1], a))
     side = any(min(p[1], r[1]) - max(p[0], r[0]) < .6 * min(p[1] - p[0], r[1] - r[0]) for k, p in enumerate(hit) for r in hit[:k])
-    if not side and np.ptp(q[:, 0]) <= 100:
+    if not side and np.ptp(q[:, 0]) <= 85:
         return None
     S = {}
     if side:                                               # each stroke to the piece of ink it lies on
@@ -331,6 +331,99 @@ def hard(strokes, ground, parts):
                 return []
             S.setdefault(int(np.argmax(v)), []).append(n)
     return list(S.values()) if len(S) > 1 else []
+
+
+def spine(p):
+    """the way a stroke runs: the line itself, or for a zigzag or squiggle its middle, found by averaging the swings out"""
+    q = even(p)
+    n = min(15, len(q) // 3)
+    if n < 3 or turning([dict(p=p)]) < 3:
+        return q
+    q = np.stack([np.convolve(np.pad(q[:, k], n // 2, 'edge'), np.ones(n) / n, 'valid') for k in (0, 1)], 1)
+    return even(q)
+
+
+def maybe_one(drawings, ground):
+    """the player can be wrong too. two colours whose strokes run on into each other may still be one symbol that was broken up, for instance where the ink
+    has faded. this looks at the player's own strokes; whether our ink agrees is given beside it. nothing is changed, it is only noted"""
+    k, _ = nd.label(ground, np.ones((3, 3)))
+    L = [[spine(s['p']) for s in g] for g in drawings]
+    under_ = []
+    for g in drawings:
+        q = (np.concatenate([even(s['p']) for s in g]) + [X0, Y0]).astype(int)
+        v = k[q[:, 1].clip(0, H - 1), q[:, 0].clip(0, k.shape[1] - 1)]
+        under_.append({int(i) for i in np.unique(v[v > 0]) if (v == i).mean() > .2})
+
+    def ends(q):                                           # each end, and the way the line leaves through it
+        n = max(1, min(len(q) - 1, 4))
+        return [(q[0], q[0] - q[n]), (q[-1], q[-1] - q[-1 - n])] if len(q) > 1 else []
+    out = []
+    for i in range(len(L)):
+        for j in range(i):
+            both = np.concatenate(L[i] + L[j])
+            if np.ptp(both[:, 0]) > 80 or np.ptp(both[:, 1]) > 130:
+                continue
+            best = None
+            for a in L[i]:
+                for b in L[j]:
+                    for e, u in ends(a):
+                        for f, v in ends(b):
+                            gap = float(np.hypot(*(e - f)))
+                            c = float(np.dot(u, -v) / max(1e-6, np.hypot(*u) * np.hypot(*v)))
+                            bend = float(np.degrees(np.arccos(np.clip(c, -1, 1))))
+                            if (gap <= 16 and bend <= 50 or gap <= 14 and bend <= 100) and (best is None or gap + bend / 5 < best[0] + best[1] / 5):
+                                best = gap, bend
+            if best:
+                out.append(dict(drawings=[j + 1, i + 1], gap=round(best[0], 1), bend=round(best[1]), our_ink_is_one_piece=bool(under_[i] & under_[j])))
+    return out
+
+
+def readings(S, joined, unclear=()):
+    """the ways an answer can be taken, with weights that add up to 1. for training: use them as soft targets, never one of them as certain. S: from
+    symbols_in; joined: from maybe_one. the player's own way comes first and always weighs most, but players can split one symbol into two colours,
+    or draw two symbols in one. a symbol is a list of [drawing, part].
+    unclear: drawings that may hold more than one symbol without a place to part them (hard gave an empty list)"""
+    if not S:
+        return []
+    own = [[n + 1, k + 1] for n, k, _, _ in S]
+    R = [(1., [[p] for p in own], 'as the player drew it')]
+    split = {n + 1 for n, k, _, _ in S if k}               # one colour that we took apart by the spacing
+    if split:
+        agreed = any('player' in w for n, _, _, w in S if n + 1 in split)
+        whole = [[p for p in own if p[0] == n] for n in sorted({p[0] for p in own})]
+        w = .15 if agreed else .4
+        R = [(1 - w, R[0][1], 'one colour taken apart by the spacing' + (', and the player called it correct' if agreed else ' (a guess)')), (w, whole, 'each colour is one symbol')]
+    if joined:                                             # colours that run on into each other
+        w = max(max(0., .45 * (1 - o['gap'] / 20) * (1 - o['bend'] / 140)) + (.1 if o['our_ink_is_one_piece'] else 0) for o in joined)
+        root = {p[0]: p[0] for p in own}
+
+        def top(i):
+            while root[i] != i:
+                i = root[i]
+            return i
+        for o in joined:
+            a, b = o['drawings']
+            root[top(b)] = top(a)
+        G = {}
+        for p in own:
+            G.setdefault(top(p[0]), []).append(p)
+        w = min(.45, max(.08, w))
+        R = [(q * (1 - w), s, y) for q, s, y in R] + [(w, list(G.values()), 'the colours run on into each other: may be one symbol')]
+    R = [dict(weight=q, why=y, symbols=s) for q, s, y in R]
+    more = [p for p in own if p[0] in unclear and p[0] not in split]
+    if more:
+        w = .15 if all('player' in S[own.index(p)][3] for p in more) else .35
+        for r in R:
+            r['weight'] *= 1 - w
+        R.append(dict(weight=w, why='one colour may hold more than one symbol, not known where they part', symbols=[[p] for p in own if p not in more], more_than_one=more))
+    for r in R:
+        r['weight'] = round(r['weight'], 2)
+    return R
+
+
+def alone(R, part):
+    """how much weight says that this part is a whole symbol by itself"""
+    return round(sum(r['weight'] for r in R if [part] in r['symbols']), 2)
 
 
 def unseen(strokes, ground):
@@ -420,11 +513,11 @@ def review(answer, ink, lib, around=()):
     P = points(ink)
     laid = [points(lib[q['i']], q) for q in ps]
     around = [(i, points(q)) for i, q in around]
-    S = symbols_in([g['strokes'] for g in gs], P, around, {n for n, g in enumerate(gs) if g.get('one')})
+    S = symbols_in([g['strokes'] for g in gs], P, around, {n for n, g in enumerate(gs) if g.get('ok')})
     R = meant([s[2] for s in S], P, laid, around)
     ground, parts = scene([g['strokes'] for g in gs], P, around)
     own = parts[0][1]
-    ask = [dict(drawing=n, split=h) for n, g in enumerate(gs) if not g.get('one') for h in [hard(g['strokes'], ground, parts)] if h is not None]
+    ask = [dict(drawing=n, split=h) for n, g in enumerate(gs) if not g.get('ok') for h in [hard(g['strokes'], ground, parts)] if h is not None]
     claim = np.max([r[1] for r in R], 0) / 255 if R else np.zeros(ground.shape)
     out, taken = [], np.zeros_like(ground)
     for q, z in zip(ps, laid):
