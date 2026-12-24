@@ -67,7 +67,7 @@ def bugs(N={}):
     with ONE:
         if 'a' not in N:
             from bugs import Bugs
-            N['a'] = Bugs(P)
+            N['a'] = Bugs(P, answers=True)
         return N['a']
 
 
@@ -155,6 +155,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not self.ours():
             return self.out(b'{}', code=403)
         p = self.path.split('?')[0]
+        if re.fullmatch(r'/bug/[\w-]{12}', p):                    # has the reply to this report come?
+            return self.out(json.dumps(dict(said=bugs().said('', p[5:]))).encode())
         if p == '/':
             h = open(os.path.join(here, 'app.html'), encoding='utf8').read().replace('SHAPES_AT', f'/shapes-{VER}').replace('PROJECT', VER)
             return self.out(gzip.compress(h.encode()), 'text/html; charset=utf-8', packed=True)
@@ -192,8 +194,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if m[1] == 'wide':
                 return self.out(b.photo(r['id'], (-110, -230, r['w'] + 220, 445), 2.2), 'image/webp', keep=True)
             return self.out(gzip.compress(json.dumps(dict(id=r['id'], line=r['line'], w=r['w'], first=b.write(b.near.absolute(r['d'])), now=b.M.of(r['id']), lines=b.lines(r), around=[dict(line=l, d=d) for _, l, d in b.around(r['id'], -230, 215)]), ensure_ascii=False).encode()), packed=True)
-        if p.startswith('/bug/'):                                # the report said back
-            return self.out(json.dumps(dict(said=bugs().said('', p[5:]))).encode())
         if p == '/history':                               # every commit, newest first
             with LOCK:
                 c = db()
@@ -229,7 +229,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.out(json.dumps({'error': type(e).__name__}).encode(), code=400)
         if self.path == '/bug':                                  # somebody tells of a mistake in the game (bugs.py)
             try:
-                return self.out(json.dumps(dict(key=bugs().add('', json.loads(body)))).encode())
+                return self.out(json.dumps(dict(key=bugs().add('', json.loads(body)), reply=bugs().ready())).encode())
             except Exception as e:
                 return self.out(json.dumps({'error': type(e).__name__}).encode(), code=429 if type(e).__name__ == 'Full' else 400)
         if self.path == '/apart':                                # this copy is not of this symbol (or it is, after all)
