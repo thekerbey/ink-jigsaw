@@ -85,7 +85,8 @@ class Alphabet:
         """path: symbols.json.gz, rows of id, name, copies, letter or nothing, width, outline; the commonest first"""
         raw = open(path, 'rb').read() if rows is None else json.dumps(rows).encode()
         self.rows = json.loads(gzip.decompress(raw)) if rows is None else rows
-        self.at, self.first, self.shown = {r[0]: n for n, r in enumerate(self.rows)}, len(self.rows), set()
+        self.at, self.first, self.shown = {r[0]: n for n, r in enumerate(self.rows)}, len(self.rows), {}
+        self.me, self.less = (lambda: ''), (lambda i: 0)         # who is asking, and how many copies of a symbol they took out
         self.lock, self.kept = threading.Lock(), collections.OrderedDict()
         key, f = hashlib.sha256(raw + open(__file__, 'rb').read()).hexdigest()[:16], path + '.npz'
         if os.path.exists(f):
@@ -117,7 +118,7 @@ class Alphabet:
 
     # symbols that come from the drawings of the player stand after those of the book; one whose drawing was changed is no longer shown
     def off(self, n):
-        return n in self.empty or n >= self.first and self.rows[n][0] not in self.shown and self.rows[n][1] != 'corrected'
+        return n in self.empty or n >= self.first and self.rows[n][0] not in self.shown.get(self.me(), ()) and self.rows[n][1] != 'corrected'
 
     empty, base = set(), None
 
@@ -141,7 +142,7 @@ class Alphabet:
 
     def show(self, ids):
         with self.lock:
-            self.shown = set(ids)
+            self.shown[self.me()] = set(ids)
             self.kept.clear()
 
     def like(self, P):
@@ -167,7 +168,7 @@ class Alphabet:
             self.rows, self.at[row[0]] = self.rows + [row], n
             self.sizes()
             if seen:
-                self.shown.add(row[0])
+                self.shown.setdefault(self.me(), set()).add(row[0])
             self.kept.clear()
             return row[0]
 
@@ -195,7 +196,7 @@ class Alphabet:
 
     def order(self, refs):
         """families, the nearest first, each with its symbols, the nearest first"""
-        k = hashlib.sha256(json.dumps(refs, sort_keys=True).encode()).hexdigest()
+        k = self.me() + hashlib.sha256(json.dumps(refs, sort_keys=True).encode()).hexdigest()
         with self.lock:
             if k in self.kept:
                 return self.kept[k]
@@ -212,13 +213,20 @@ class Alphabet:
                 self.kept.popitem(last=False)
         return o
 
+    def view(self, r):
+        """a symbol as this person sees it"""
+        n = self.less(r[0])
+        return [*r[:2], max(0, r[2] - n), *r[3:]] if n else r
+
+    owns = None                                             # may this person see a symbol that came from a drawing?
+
     def ask(self, q):
         """what the page asks for: symbols by number, more of one family, or the next families"""
         if 'ids' in q:
-            return dict(symbols=[self.rows[n] for n in (self.find(int(i)) for i in q['ids'][:500]) if n is not None])
+            return dict(symbols=[self.view(self.rows[n]) for n in (self.find(int(i)) for i in q['ids'][:500] if int(i) >= 0 or int(i) <= -2_000_000_000 or not self.owns or self.owns(int(i))) if n is not None])
         o = self.order(q['refs'])
         if 'row' in q:
             L, a = o[int(q['row'])][1], int(q['at'])
-            return dict(symbols=[self.rows[n] for n in L[a:a + 40]])
+            return dict(symbols=[self.view(self.rows[n]) for n in L[a:a + 40]])
         a = int(q.get('from', 0))
-        return dict(rows=len(o), symbols=sum(len(L) for _, L in o), next=[dict(row=n, head=self.rows[h], size=len(L), first=[self.rows[z] for z in L[:12]]) for n, (h, L) in enumerate(o[a:a + 14], a)])
+        return dict(rows=len(o), symbols=sum(len(L) for _, L in o), next=[dict(row=n, head=self.view(self.rows[h]), size=len(L), first=[self.view(self.rows[z]) for z in L[:12]]) for n, (h, L) in enumerate(o[a:a + 14], a)])

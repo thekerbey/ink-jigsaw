@@ -190,7 +190,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         n = int(self.headers.get('Content-Length') or 0)
-        if not self.ours() or self.path not in ('/save', '/review', '/near', '/symbol', '/master') or not 0 < n < 2_000_000 or 'json' not in self.headers.get('Content-Type', ''):
+        if not self.ours() or self.path not in ('/save', '/review', '/near', '/symbol', '/master', '/apart') or not 0 < n < 2_000_000 or 'json' not in self.headers.get('Content-Type', ''):
             return self.out(b'{}', code=403)
         body = self.rfile.read(n)
         if self.path == '/master':                               # a correction of the reference itself (master.py)
@@ -200,6 +200,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 r = b.M.save(int(d['id']), d['steps'], d.get('reading'))
                 b.changed()
                 return self.out(json.dumps(r).encode())
+            except Exception as e:
+                return self.out(json.dumps({'error': type(e).__name__}).encode(), code=400)
+        if self.path == '/apart':                                # this copy is not of this symbol (or it is, after all)
+            try:
+                d = json.loads(body)
+                return self.out(json.dumps(book().apart(int(d['id']), int(d['sym']), bool(d['out'])), ensure_ascii=False).encode())
             except Exception as e:
                 return self.out(json.dumps({'error': type(e).__name__}).encode(), code=400)
         if self.path == '/symbol':                               # one symbol: its copies, what the cribs read, what the player did

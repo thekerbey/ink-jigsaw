@@ -165,6 +165,10 @@ def main():
             open(f + '.gt.txt', 'w', encoding='utf8').write(letters)
             pairs += 1
     if os.path.exists(os.path.join(here, 'copies.sqlite')):
+        with open(os.path.join(O, 'apart.tsv'), 'w', encoding='utf8', newline='') as f:   # examples taken out of a symbol: votes, to be weighed
+            u = csv.writer(f, delimiter='\t')
+            u.writerow('copy symbol taken_out_by'.split())
+            u.writerows([i, s, len(v)] for (i, s), v in book.votes().items())
         with open(os.path.join(O, 'reference.jsonl'), 'w', encoding='utf8') as f:          # corrections of the reference (master mode)
             f.writelines(json.dumps(z, ensure_ascii=False) + '\n' for z in book.M.export())
     with open(os.path.join(O, 'answers.jsonl'), 'w', encoding='utf8') as f:
