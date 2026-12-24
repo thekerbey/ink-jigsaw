@@ -5,7 +5,8 @@ the shape of the symbol. The shape comes from the ink. So every drawing gives th
   ink    the ink the drawing points to: its best shape. ink between two drawings goes to the one that claims it more
 Most people scribble inside the letter's strokes, as if colouring it in: the scribble then stands for the full width of the stroke it runs in.
 A zigzag that spills over the ink is read by its sweeps: their length and ends give the width of the symbol, their spacing how exact it is, their curve and
-order how the symbol bends. All strokes of one drawing are one symbol. The strokes themselves are never changed. Units: 100 to a line pitch."""
+order how the symbol bends. One colour is usually one symbol, but people forget to change colour, so a colour is taken apart where the spacing says so (a guess, and marked as one).
+Marks where we have no ink are kept too: they may show something we missed. The strokes themselves are never changed. Units: 100 to a line pitch."""
 import base64, io
 import numpy as np
 from PIL import Image, ImageDraw
@@ -238,15 +239,119 @@ def one(strokes, ground):
         d = along(solid & ground, ground, reach + 8)
         t = 1.5
         area = np.where(ground, 1 / (1 + np.exp(-(reach - d) / t)), np.where(solid, .5, .5 * np.exp(-nd.distance_transform_edt(~solid) / 2)))
-    return solid, area, dict(drawn_as=kind, inside_the_ink=bool(inside), exactness=round(exact, 2), limits_soft_by=round(t, 1), gaps_closed=len(J), closing_lines=[[[round(float(v), 1) for v in p] for p in z] for z, _ in J], one_symbol=True, **(dict(squiggle=sq[1]) if sq else {}))
+    return solid, area, dict(drawn_as=kind, inside_the_ink=bool(inside), exactness=round(exact, 2), limits_soft_by=round(t, 1), gaps_closed=len(J), closing_lines=[[[round(float(v), 1) for v in p] for p in z] for z, _ in J], **(dict(squiggle=sq[1]) if sq else {}))
 
 
-def meant(drawings, ink, taken=()):
-    """drawings: a list of stroke lists [{'w': width, 'p': [[x, y], ...]}, ...], all on one shape; ink: polygons of the ink underneath;
-    taken: polygon lists of loose shapes already laid on the ink. gives for each drawing (drawn, area, ink, facts)"""
+def whose(mark, parts):
+    """which shapes a mark lies on, most of it first. parts: (id, picture) of the shape asked for and of its neighbours"""
+    n = max(1, int(mark.sum()))
+    o = [dict(shape=i, share_of_shape=round(float((mark & a).sum() / max(1, a.sum())), 2), share_of_mark=round(float((mark & a).sum() / n), 2)) for i, a in parts]
+    return sorted((r for r in o if r['share_of_mark'] >= .12 or r['share_of_shape'] >= .5), key=lambda r: -r['share_of_mark'])
+
+
+def scene(drawings, ink, around=()):
+    """all ink in the window. around: [(id, polygons), ...] of the neighbours. gives the picture of it all and the parts, the shape asked for (id 0) first"""
+    w = wide(drawings, ink)
+    parts = [(0, under(ink, w))] + [(i, under(q, w)) for i, q in around]
+    return np.any([a for _, a in parts], 0), parts
+
+
+def apart(strokes, ground):
+    """people do not always change colour between symbols. guesses which strokes of one colour belong together: strokes that are close, that stand over
+    each other, or that lie on one piece of ink stay together; a clear step to the side or to another line starts a new symbol. gives lists of stroke numbers"""
+    if len(strokes) < 2:
+        return [list(range(len(strokes)))]
+    k, _ = nd.label(ground, np.ones((3, 3)))
+    Q = [even(s['p']) for s in strokes]
+    on = []
+    for q in Q:
+        x, y = (q + [X0, Y0]).astype(int).T
+        v = k[y.clip(0, H - 1), x.clip(0, k.shape[1] - 1)]
+        on.append({int(i) for i in np.unique(v[v > 0]) if (v == i).mean() > .2})
+    root = list(range(len(Q)))
+
+    def top(i):
+        while root[i] != i:
+            i = root[i]
+        return i
+    for i in range(len(Q)):
+        for j in range(i):
+            a, b = Q[i], Q[j]
+            gap = float(np.sqrt(((a[:, None] - b[None]) ** 2).sum(-1)).min())
+            (ax, ay), (bx, by), (cx, cy), (dx, dy) = a.min(0), a.max(0), b.min(0), b.max(0)
+            over = (min(bx, dx) - max(ax, cx)) / max(1, min(bx - ax, dx - cx))                 # how far they stand over each other
+            level = abs((ay + by) / 2 - (cy + dy) / 2) < 60
+            same_ink = bool(on[i] & on[j])
+            both = bool(on[i]) and bool(on[j])
+            if same_ink and gap < 34 or level and (gap < 7 or over > .3 and gap < 26 or not both and gap < 16):
+                root[top(i)] = top(j)
+    G = {}
+    for i in range(len(Q)):
+        G.setdefault(top(i), []).append(i)
+    return list(G.values())
+
+
+def symbols_in(drawings, ink, around=(), one=()):
+    """every colour, taken apart into the symbols it seems to hold: [(number of the drawing, part, strokes, how we know), ...]. one: drawings the player said are one symbol"""
     if not drawings:
         return []
-    ground = under(ink, wide(drawings, ink))
+    ground, _ = scene(drawings, ink, around)
+    out = []
+    for n, g in enumerate(drawings):
+        G = [list(range(len(g)))] if n in one else apart(g, ground)
+        out += [(n, k, [g[i] for i in q], 'the player said so' if n in one else 'its own colour' if len(G) == 1 else 'a guess from the spacing') for k, q in enumerate(G)]
+    return out
+
+
+def hard(strokes, ground, parts):
+    """is it hard to tell whether one colour holds one symbol or two? None if it is clear, else how it could be taken apart: lists of stroke numbers,
+    or an empty list where the strokes themselves run together"""
+    G = apart(strokes, ground)
+    Q = [np.concatenate([even(strokes[i]['p']) for i in g]) for g in G]
+    if len(G) > 1:
+        far = min(float(np.sqrt(((a[:, None] - b[None]) ** 2).sum(-1)).min()) for i, a in enumerate(Q) for b in Q[:i])
+        return None if far >= 45 else G                    # a wide step to another place is plain enough
+    q = Q[0]
+    hit = []                                               # separate pieces of ink side by side under one colour
+    for i, a in parts:
+        x, y = (q + [X0, Y0]).astype(int).T
+        n = a[y.clip(0, H - 1), x.clip(0, a.shape[1] - 1)]
+        if n.sum() >= 6 and n.mean() >= .15:
+            c = np.flatnonzero(a.any(0))
+            hit.append((c[0], c[-1], a))
+    side = any(min(p[1], r[1]) - max(p[0], r[0]) < .6 * min(p[1] - p[0], r[1] - r[0]) for k, p in enumerate(hit) for r in hit[:k])
+    if not side and np.ptp(q[:, 0]) <= 100:
+        return None
+    S = {}
+    if side:                                               # each stroke to the piece of ink it lies on
+        for n, s in enumerate(strokes):
+            x, y = (even(s['p']) + [X0, Y0]).astype(int).T
+            v = [float(h[2][y.clip(0, H - 1), x.clip(0, h[2].shape[1] - 1)].mean()) for h in hit]
+            if sorted(v)[-2] > .25:                        # one stroke over two pieces: it cannot be taken apart
+                return []
+            S.setdefault(int(np.argmax(v)), []).append(n)
+    return list(S.values()) if len(S) > 1 else []
+
+
+def unseen(strokes, ground):
+    """marks where we have no ink. the player may be showing us something we missed, so these are kept to look at, never dropped"""
+    near, o = nd.binary_dilation(ground, iterations=3), []
+    for n, s in enumerate(strokes):
+        q = even(s['p'])
+        x, y = (q + [X0, Y0]).astype(int).T
+        off = 1 - float(near[y.clip(0, H - 1), x.clip(0, near.shape[1] - 1)].mean())
+        if off >= .7 and (len(q) >= 4 or s['w'] >= 5):
+            o.append(dict(stroke=n + 1, off_our_ink=round(off, 2), box=[round(float(v), 1) for v in (*q.min(0), *q.max(0))]))
+    return o
+
+
+def meant(drawings, ink, taken=(), around=()):
+    """drawings: a list of stroke lists [{'w': width, 'p': [[x, y], ...]}, ...], all on one shape; ink: polygons of the ink underneath;
+    taken: polygon lists of loose shapes already laid on the ink; around: (id, polygons) of the neighbouring ink, which may be marked as well.
+    gives for each drawing (drawn, area, ink, facts)"""
+    if not drawings:
+        return []
+    ground, parts = scene(drawings, ink, around)
     R = [one(g, ground) for g in drawings]
     rival = [.75 * under(q, ground.shape[1]) for q in taken]  # a laid shape holds its ink unless a drawing clearly claims it
     out = []
@@ -263,7 +368,7 @@ def meant(drawings, ink, taken=()):
             tip = rest == q
             if tip.sum() < .15 * got.sum() and others[tip].max() < .2 and (nd.binary_dilation(tip, np.ones((3, 3))) & got).any():
                 got |= tip
-        facts.update(shape_from='ink' if got.sum() >= 30 else 'no ink of ours here: use the area only', ink_area=int(got.sum()), drawn_area=int(solid.sum()), drawn_off_ink=round(float((solid & ~ground).sum() / max(1, solid.sum())), 2))
+        facts.update(on=whose(got, parts), shape_from='ink' if got.sum() >= 30 else 'no ink of ours here: use the area only', ink_area=int(got.sum()), drawn_area=int(solid.sum()), drawn_off_ink=round(float((solid & ~ground).sum() / max(1, solid.sum())), 2))
         out.append((solid, np.round(area * 255).astype(np.uint8), got, facts))
     return out
 
@@ -297,7 +402,10 @@ def points(d, q=None):
     return P
 
 
-def review(answer, ink, lib):
+HUES = '#2864eb', '#e12828', '#14a03c', '#be28be', '#e68c00', '#0c8f9c', '#7a5a12'
+
+
+def review(answer, ink, lib, around=()):
     """what the game shows on Review: for every piece and drawing the ink it takes, and for drawings the soft area too, as small grey pictures.
     ink: the outline of the shape; lib: loose shape -> outline"""
     def png(a):
@@ -311,15 +419,23 @@ def review(answer, ink, lib):
                 raise ValueError('out of bounds')
     P = points(ink)
     laid = [points(lib[q['i']], q) for q in ps]
-    R = meant([g['strokes'] for g in gs], P, laid)
-    ground = under(P, wide([g['strokes'] for g in gs], P))
+    around = [(i, points(q)) for i, q in around]
+    S = symbols_in([g['strokes'] for g in gs], P, around, {n for n, g in enumerate(gs) if g.get('one')})
+    R = meant([s[2] for s in S], P, laid, around)
+    ground, parts = scene([g['strokes'] for g in gs], P, around)
+    own = parts[0][1]
+    ask = [dict(drawing=n, split=h) for n, g in enumerate(gs) if not g.get('one') for h in [hard(g['strokes'], ground, parts)] if h is not None]
     claim = np.max([r[1] for r in R], 0) / 255 if R else np.zeros(ground.shape)
     out, taken = [], np.zeros_like(ground)
     for q, z in zip(ps, laid):
         got = under(z, ground.shape[1]) & ground & (claim <= .75)
         taken |= got
         out.append(dict(kind='piece', color=q['color'], group=q.get('g', 0), some=bool(got.any()), ink=png(got.astype(np.uint8) * 255)))
-    for g, (_, area, got, f) in zip(gs, R):
+    used, spare = {g['color'] for g in gs} | {q['color'] for q in ps}, []
+    for (n, k, _, _), (_, area, got, f) in zip(S, R):
+        g = gs[n]
+        if k and not spare:
+            spare = [c for c in HUES if c not in used] or list(HUES)
         taken |= got
-        out.append(dict(kind=f['drawn_as'], color=g['color'], group=g.get('g', 0), some=f['shape_from'] == 'ink', ink=png(got.astype(np.uint8) * 255), area=png(area)))
-    return dict(x=-X0, y=-Y0, w=ground.shape[1], h=H, left=round(1 - float(taken.sum() / max(1, ground.sum())), 2), symbols=out)
+        out.append(dict(kind=f['drawn_as'], color=spare.pop(0) if k else g['color'], guess=bool(k), group=g.get('g', 0), some=f['shape_from'] == 'ink', ink=png(got.astype(np.uint8) * 255), area=png(area)))
+    return dict(x=-X0, y=-Y0, w=ground.shape[1], h=H, left=round(1 - float((taken & own).sum() / max(1, own.sum())), 2), symbols=out, ask=ask)

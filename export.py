@@ -5,6 +5,8 @@
 training/answers.jsonl   one line per finished shape: date, place on the page, letters, pieces, drawings, groups, marks
 training/letters.tsv     one row per loose shape put on the ink: where, how large, how far turned
 training/drawings.tsv    one row per drawing (its strokes are in answers.jsonl)
+training/neighbours.tsv  marks put on the ink around the shape that was asked for: which piece of ink, and what
+training/not_seen.tsv    marks where the program found no ink: the player may be showing something it missed
 training/marks.tsv       shapes marked: similar, no (not this one), none like this (its lookalikes cleared out), folded (only tidied
                          away together; not a claim that they are one letter)
 training/line-images/    ink of each solved shape, black on white, with its letters in a .gt.txt beside it (needs named shapes;
@@ -16,7 +18,7 @@ training/letters.npz     masks and letters of every piece, for small models that
 import csv, gzip, json, os, sqlite3, sys
 import numpy as np
 from PIL import Image, ImageDraw
-from meant import meant, points
+from meant import meant, points, scene, symbols_in, under, unseen, whose
 
 
 def mask(P, w, s=.64, top=-105, h=128, pad=0):
@@ -37,6 +39,9 @@ def main():
     LIB = {i: l for i, l in zip(J['ids'], J['lib'])}
     INK = {s[0]: s for s in J['shapes']}
     rtl = J['cfg']['dir'] == 'rtl'
+    f = os.path.join(here, 'around.json.gz')
+    NEAR = json.loads(gzip.decompress(open(f, 'rb').read())) if os.path.exists(f) else {}
+    NB, UN = [], []
     c = sqlite3.connect(os.path.join(here, 'answers.sqlite'))
     R = c.execute("select id, at, how, answer from answers where n in (select max(n) from answers where coalesce(json_extract(answer,'$.practice'),0)=0 group by id) and how not in ('skipped', 'cleared') order by n").fetchall()
     O = os.path.join(here, 'training')
@@ -47,6 +52,24 @@ def main():
     for i, at, how, ans in R:
         a, m = json.loads(ans), M[str(i)]
         t, x0 = m['line_pitch'] / 100, m['box'][0]
+        # marks may lie on the neighbours too. each goes to the ink it lies on; only those on the shape itself answer for the shape
+        ink_, around = points(INK[i][3]), [(j, points(p)) for j, _, p in NEAR.get(str(i), [])]
+        ln, lines = {j: l for j, l, _ in NEAR.get(str(i), [])}, [d['strokes'] for d in a.get('drawings', [])]
+        everything, parts = scene(lines, ink_, around)
+        S = symbols_in(lines, ink_, around, {n for n, g in enumerate(a.get('drawings', [])) if g.get('one')})                # one colour may hold several symbols
+        for n, l in enumerate(lines, 1):
+            UN += [[i, at, m['page'], m['line'], n, u['stroke'], round(x0 + u['box'][0] * t), round(x0 + u['box'][2] * t), *u['box'], u['off_our_ink']] for u in unseen(l, everything)]
+        means = meant([s[2] for s in S], ink_, [points(LIB[q['i']][2], q) for q in a.get('pieces', [])], around)
+        seen = [whose(under(points(LIB[q['i']][2], q), everything.shape[1]) & everything, parts) for q in a.get('pieces', [])]
+        mine = lambda on: not on or any(r['shape'] == 0 and r['share_of_mark'] >= .3 for r in on)
+        for kind, l, on in [('piece', LIB[q['i']][0], s) for q, s in zip(a.get('pieces', []), seen)] + [('drawing', '', z[3]['on']) for z in means]:
+            NB += [[i, at, m['page'], ln[r['shape']], r['shape'], kind, l, r['share_of_shape'], r['share_of_mark']] for r in on if r['shape']]
+        a['pieces'] = [q for q, s in zip(a.get('pieces', []), seen) if mine(s)]
+        own = any(mine(z[3]['on']) for z in means)
+        if a['pieces'] or own:
+            how = 'pieces and drawing' if a['pieces'] and own else 'pieces' if a['pieces'] else 'drawing'
+        elif how in ('pieces', 'drawing', 'pieces and drawing'):
+            how = 'neighbours only'
         pc = []
         for q in a.get('pieces', []):
             P = points(LIB[q['i']][2], q)
@@ -62,18 +85,18 @@ def main():
             Y.append(p['letter'])
             L.append([i, at, m['page'], m['line'], m['place_in_line'], n] + list(p.values()))
         letters = ''.join(p['letter'] for p in pc)
-        means = meant([d['strokes'] for d in a.get('drawings', [])], points(INK[i][3]), [points(LIB[q['i']][2], q) for q in a.get('pieces', [])])
-        for n, d in enumerate(a.get('drawings', []), 1):
+        drawings = [dict(a['drawings'][n], strokes=st, drawing=n + 1, part=k + 1, one_symbol_by=know) for n, k, st, know in S]
+        for n, d in enumerate(drawings, 1):
             z = [u for s in d['strokes'] for u in s['p']]
             d['meant'] = means[n - 1][3]
             SOLID.append(means[n - 1][:3])
-            WHICH.append([i, n])
-            DR.append([i, at, m['page'], m['line'], m['place_in_line'], n, d.get('g', 0), len(d['strokes']), d['meant']['drawn_as'], d['meant']['exactness'], round(x0 + min(u[0] for u in z) * t), round(x0 + max(u[0] for u in z) * t), d.get('changed', '')])
+            WHICH.append([i, d['drawing'], d['part']])
+            DR.append([i, at, m['page'], m['line'], m['place_in_line'], d['drawing'], d['part'], d['one_symbol_by'], d.get('g', 0), len(d['strokes']), d['meant']['drawn_as'], d['meant']['exactness'], round(x0 + min(u[0] for u in z) * t), round(x0 + max(u[0] for u in z) * t), d.get('changed', '')])
         for kind, key in (('similar', 'similar_to'), ('no', 'not_these'), ('none like this', 'less_like')):
             MK += [[kind, i, z.get('at', at), m['page'], m['line'], m['place_in_line'], z['i'], LIB[z['i']][0], z.get('fit'), ''] for z in a.get(key, [])]
         for n, g in enumerate(a.get('folded', []), 1):
             MK += [['folded', i, g['at'], m['page'], m['line'], m['place_in_line'], z['i'], LIB[z['i']][0], '', n] for z in g['shapes']]
-        rows.append(dict(id=i, date=at, result=how, letters=letters, **{k: v for k, v in m.items() if k != 'all_copies'}, pieces=pc, drawings=a.get('drawings', []), groups=a.get('groups', []), not_these=a.get('not_these', []), similar_to=a.get('similar_to', []), less_like=a.get('less_like', []), folded=a.get('folded', []), ink_covered_percent=a.get('covered'), all_copies=m['all_copies']))
+        rows.append(dict(id=i, date=at, result=how, letters=letters, **{k: v for k, v in m.items() if k != 'all_copies'}, pieces=pc, drawings=drawings, groups=a.get('groups', []), not_these=a.get('not_these', []), similar_to=a.get('similar_to', []), less_like=a.get('less_like', []), folded=a.get('folded', []), ink_covered_percent=a.get('covered'), all_copies=m['all_copies']))
         if how == 'pieces' and pc and all(p['letter'] for p in pc):
             f = os.path.join(O, 'line-images', str(i))
             Image.fromarray(np.where(ink, 0, 255).astype(np.uint8)).save(f + '.png')
@@ -82,7 +105,9 @@ def main():
     with open(os.path.join(O, 'answers.jsonl'), 'w', encoding='utf8') as f:
         f.writelines(json.dumps(r, ensure_ascii=False) + '\n' for r in rows)
     for name, head, body in (('letters', 'id date page line place_in_line number letter shape x y width_times height_times turned corners_moved group page_x0 page_x1', L),
-                             ('drawings', 'id date page line place_in_line drawing group strokes drawn_as exactness page_x0 page_x1 changed', DR),
+                             ('drawings', 'id date page line place_in_line drawing part one_symbol_by group strokes drawn_as exactness page_x0 page_x1 changed', DR),
+                             ('neighbours', 'shown_with date page line piece kind letter share_of_piece share_of_mark', NB),
+                             ('not_seen', 'shown_with date page line drawing stroke page_x0 page_x1 x0 y0 x1 y1 off_our_ink', UN),
                              ('marks', 'mark id date page line place_in_line shape letter fit_percent fold', MK)):
         with open(os.path.join(O, name + '.tsv'), 'w', encoding='utf8', newline='') as f:
             u = csv.writer(f, delimiter='\t')
@@ -91,7 +116,7 @@ def main():
     np.savez_compressed(os.path.join(O, 'letters.npz'), masks=np.array(X, bool).reshape(-1, 128, 320), letters=np.array(Y, dtype=str))
     w = max([z[0].shape[1] for z in SOLID] + [1])
     alike = lambda n, t: np.array([np.pad(z[n], ((0, 0), (0, w - z[n].shape[1]))) for z in SOLID], t).reshape(-1, 300, w)
-    np.savez_compressed(os.path.join(O, 'drawings.npz'), drawn=alike(0, bool), area=alike(1, np.uint8), ink=alike(2, bool), which=np.array(WHICH, int).reshape(-1, 2), zero_at=[150, 140], units_per_line_pitch=100)
+    np.savez_compressed(os.path.join(O, 'drawings.npz'), drawn=alike(0, bool), area=alike(1, np.uint8), ink=alike(2, bool), which=np.array(WHICH, int).reshape(-1, 3), zero_at=[150, 140], units_per_line_pitch=100)
     print(f'{len(rows)} finished shapes, {len(L)} pieces, {len(DR)} drawings, {len(MK)} marks, {pairs} image and text pairs, in {O}')
 
 

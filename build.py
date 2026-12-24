@@ -244,6 +244,21 @@ def main():
         full[k] = shapes[-1][3]
         meta[k] = dict(page=z['page'], line=z['line'], place_in_line=z['place'], box=z['box'], line_pitch=round(z['pitch'], 2), copies=len(M[k]), doubt=round(doubt[k], 3), crucial=round(crucial[k], 2), rank=rank,
                        all_copies=[[A[i]['page'], A[i]['line'], A[i]['place'], A[i]['box']] for i in M[k]])
+    near = {}                                             # the other ink in the window of each shape, so that neighbours can be marked too
+    page = collections.defaultdict(list)
+    [page[z['page']].append((i, z)) for i, z in enumerate(A)]
+    for k in T:
+        z = A[face[k]]
+        s, o = 100 / z['pitch'], []
+        for i, v in page[z['page']]:
+            if i == face[k] or not (-95 < (v['box'][2] - z['box'][0]) * s and (v['box'][0] - z['box'][0]) * s < z['w'] + 95):
+                continue
+            q = [[((v['box'][0] + x * v['pitch'] / 100 - z['box'][0]) * s, (v['base'] + (y - LOW) * v['pitch'] / 100 - z['base']) * s + LOW) for x, y in u] for u in v['polys']]
+            h = [y for u in q for _, y in u]
+            if max(h) > -120 and min(h) < 95:
+                o.append([i, v['line'], path(q)])
+        near[k] = o
+    open(os.path.join(a.out, 'around.json.gz'), 'wb').write(gzip.compress(json.dumps(near, separators=(',', ':')).encode(), 9))
     tops = [min(y for u in A[face[k]]['polys'] for _, y in u) for k in LIB]
     cfg = dict(title=a.title, dir=a.direction, low=LOW, high=round(float(np.median(tops))))
     lib = [[names.get(k, ''), A[face[k]]['w'], path(A[face[k]]['polys'])] for k in LIB]

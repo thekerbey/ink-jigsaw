@@ -28,7 +28,15 @@ def shape(i, N={}):
     if not N:
         J = json.loads(gzip.decompress(SHAPES))
         N.update(ink={s[0]: s[3] for s in J['shapes']}, lib={k: l[2] for k, l in zip(J['ids'], J['lib'])})
-    return N['ink'][i], N['lib']
+    return N['ink'][i], N['lib'], [(j, p) for j, _, p in around(i)]
+
+
+def around(i, N={}):
+    """the other ink in the window of a shape: [[id, line, outline], ...]"""
+    if not N:
+        f = os.path.join(P, 'around.json.gz')
+        N.update(json.loads(gzip.decompress(open(f, 'rb').read())) if os.path.exists(f) else {'none': []})
+    return N.get(str(i), [])
 
 
 def practice():
@@ -75,6 +83,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             f = os.path.join(P, 'photos', m[1] + '.webp')
             if os.path.exists(f):
                 return self.out(open(f, 'rb').read(), 'image/webp', keep=True)
+        if p.startswith('/around/') and p[8:].isdigit():
+            with LOCK:
+                b = json.dumps([q[2] for q in around(int(p[8:]))]).encode()
+            return self.out(gzip.compress(b), packed=True)
         if p == '/history':                               # every commit, newest first
             with LOCK:
                 c = db()
