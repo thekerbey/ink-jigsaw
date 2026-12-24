@@ -167,8 +167,12 @@ def main():
     if os.path.exists(os.path.join(here, 'copies.sqlite')):
         with open(os.path.join(O, 'apart.tsv'), 'w', encoding='utf8', newline='') as f:   # examples taken out of a symbol: votes, to be weighed
             u = csv.writer(f, delimiter='\t')
-            u.writerow('copy symbol taken_out_by'.split())
-            u.writerows([i, s, len(v)] for (i, s), v in book.votes().items())
+            u.writerow('copy symbol moved_to votes'.split())
+            u.writerows([i, s, '' if g is None else g, len(v)] for (i, s, g), v in book.votes().items())
+        with open(os.path.join(O, 'groups_made.tsv'), 'w', encoding='utf8', newline='') as f:   # the groups made of examples; apart.tsv says what stands in them
+            u = csv.writer(f, delimiter='\t')
+            u.writerow('group name width outline'.split())
+            u.writerows([g, z[1], z[2], z[3]] for g, z in book.teams.items())
         with open(os.path.join(O, 'reference.jsonl'), 'w', encoding='utf8') as f:          # corrections of the reference (master mode)
             f.writelines(json.dumps(z, ensure_ascii=False) + '\n' for z in book.M.export())
     with open(os.path.join(O, 'answers.jsonl'), 'w', encoding='utf8') as f:

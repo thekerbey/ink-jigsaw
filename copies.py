@@ -4,6 +4,7 @@ import base64, collections, io, json, math, os, sqlite3, threading, time
 import numpy as np
 from PIL import Image
 LEFT, TOP, WIDE, HIGH = 105, -112, 210, 194                    # the window round a copy, 100 to a line pitch
+TEAM = 3_000_000_000                                          # the groups that people make are the symbols below minus this
 IMAGES = '.jpg', '.jpeg', '.png', '.webp', '.tif', '.tiff', ''
 
 
@@ -40,22 +41,26 @@ class Copies:
         self.lock, self.open, self.seen, self.mine = threading.RLock(), collections.OrderedDict(), {}, {}
         self.who = who or (lambda: '')                       # the person who is asking: '' is the owner
         if alphabet:
-            alphabet.me = self.who
+            alphabet.me, alphabet.owns = self.who, self.owns
+            alphabet.less = lambda s: self.net.get(self.who(), {}).get(s, 0)
+        self.net, self.gone_by, self.teams = {}, {}, {}      # by person: copies fewer of a symbol; {copy: (its symbol, where they put it)}. teams: {number: (who, their how-manieth, width, outline)}
         a = dict(self.ask('select name, value from about'))
         self.cribs, self.cut = json.loads(a.get('cribs', '[]')), float(a.get('cut', .7))
-        self.drawn, self.M, self.scale = {}, None, None
+        self.drawn, self.drafts, self.M, self.scale, self.sorted, self.spread = {}, {}, None, None, None, None
+        threading.Thread(target=self.vary, daemon=True).start()
         if master:
             from master import Master
             self.M = Master(master, self, borders)
-            self.gone_by = {}
             c = self.M.open()
             c.execute('create table if not exists apart(n integer primary key autoincrement, who text, copy integer, sym integer, at text, out integer)')
+            if 'goal' not in [r[1] for r in c.execute('pragma table_info(apart)')]:
+                c.execute('alter table apart add column goal integer')
+            c.execute('create table if not exists team(n integer primary key autoincrement, who text, k integer, w real, d text, at text)')
             c.commit()
-            for w, i, s in c.execute('select who, copy, sym from apart where n in (select max(n) from apart group by who, copy, sym) and out=1'):
-                self.gone_by.setdefault(w, set()).add((i, s))
+            self.teams = {-(TEAM + n): (w, k, wd, d) for n, w, k, wd, d in c.execute('select n, who, k, w, d from team')}
+            for w, i, s, g in c.execute('select who, copy, sym, goal from apart where n in (select max(n) from apart group by who, copy) and out=1'):
+                self.gone_by.setdefault(w, {})[i] = s, g
             c.close()
-            if alphabet:
-                alphabet.less = lambda s: sum(1 for _, z in self.gone_by.get(self.who(), ()) if z == s)
 
     def ask(self, q, v=()):
         c = sqlite3.connect(f'file:{self.db}?mode=ro', uri=True, timeout=20)
@@ -94,7 +99,7 @@ class Copies:
     def changed(self):
         """after a correction: what drawings stand for is worked out again"""
         with self.lock:
-            self.drawn, self.seen = {}, {}
+            self.drawn, self.seen, self.drafts = {}, {}, {}
 
     # ---- the photograph
     def page(self, s):
@@ -162,7 +167,7 @@ class Copies:
             if q.sum() < 30:
                 q = z[0]
             L = [[(float(x) - m.X0, float(y) - m.Y0) for x, y in c] for c in borders(q)]
-            if L:
+            if L and k < 100:                                 # the number of a drawn symbol has two places for the part
                 o.append((k, L, (G[n].get('text') or '') if not part else ''))
         return o
 
@@ -170,6 +175,13 @@ class Copies:
         """goes through the answers again when there are new ones: [(symbol, shape, outline there, letter, how)]"""
         L = self.answers()
         key = [n for n, _, _ in L]
+        if key != self.seen.get(self.who()):                  # the slow part, before anybody has to wait for it
+            for n, i, a in L:
+                if n not in self.drawn and n not in self.drafts and self.row(i):
+                    try:
+                        self.drafts[n] = self.outlines(i, a)
+                    except Exception:
+                        self.drafts[n] = []
         with self.lock:
             if key == self.seen.get(self.who()):
                 return self.mine[self.who()]
@@ -179,20 +191,25 @@ class Copies:
                 if not r:
                     continue
                 typed = a.get('text') or ''
-                E.append((r['sym'], i, '', typed or a.get('letters') or '', 'ink'))
+                at = self.stands(r)
+                E.append((r['sym'] if at is None else at, i, '', typed or a.get('letters') or '', 'ink'))
                 for q in a.get('pieces') or []:
                     if int(q['i']) in self.A.at:
                         P = self.meant.points(self.write(self.near.absolute(self.A.rows[self.A.at[int(q['i'])]][5])), q)
                         E.append((int(q['i']), i, self.write(P), q.get('l') or '', 'piece'))
                 if n not in self.drawn:
                     try:
-                        self.drawn[n] = [(self.place(n, k, P, t), P, t) for k, P, t in self.outlines(i, a)]
+                        self.drawn[n] = [(self.place(n, k, P, t), P, t) for k, P, t in (self.drafts.pop(n) if n in self.drafts else self.outlines(i, a))]
                     except Exception:
                         self.drawn[n] = []
                 E += [(s, i, self.write(P), t, 'drawing') for s, P, t in self.drawn[n]]
-            self.A.show({s for s, _, _, _, how in E if how == 'drawing' and s < 0} | {v['sym'] for v in (self.M.rows.values() if self.M else ()) if v['sym'] < 0})
+            teams = {g for g, z in self.teams.items() if z[0] == self.who()}
+            for g in teams:
+                self.A.find(g)
+            self.A.show(teams | {s for s, _, _, _, how in E if how == 'drawing' and s < 0} | {v['sym'] for v in (self.M.rows.values() if self.M else ()) if v['sym'] < 0})
             if self.M:
                 self.M.count()
+                self.tally()
             self.seen[self.who()], self.mine[self.who()] = key, E
             return E
 
@@ -212,6 +229,9 @@ class Copies:
 
     def was_drawn(self, i):
         """the outline of a symbol that a drawing opened, from its number: polygons and typed letter"""
+        if int(i) <= -TEAM:                                  # a group that somebody made
+            z = self.teams.get(int(i))
+            return z and (self.near.absolute(z[3]), '')
         if int(i) <= -2_000_000_000:                         # opened by a correction
             return self.M.was(i) if self.M else None
         z = self.M and self.M.kept(int(i))                   # as it was when it was drawn, whatever became of the ink since
@@ -227,14 +247,17 @@ class Copies:
     def again(self, i):
         z = self.was_drawn(i)
         if z:
-            self.A.add([i, 'yours' if i > -2_000_000_000 else 'corrected', 1 if i > -2_000_000_000 else 0, z[1], round(max(x for u in z[0] for x, _ in u)), self.write(z[0])], z[0], seen=False)
+            self.A.add([i, 'yours' if i > -2_000_000_000 else str(self.teams[i][1]) if i <= -TEAM else 'corrected', 1 if i > -2_000_000_000 else 0, z[1], round(max(x for u in z[0] for x, _ in u)), self.write(z[0])], z[0], seen=False)
 
     # ---- the page of one symbol
     def symbol(self, q):
         s, who, at = int(q['sym']), q.get('who', 'All'), int(q.get('at', 0))
         if q.get('copy'):                                    # asked for by one of its copies, as the shapes of the wheel are
             s = (self.row(s) or dict(sym=s))['sym']
-        E = [e for e in self.own() if e[0] == s]
+        E = self.own()
+        if not self.owns(s):
+            raise ValueError
+        E = [e for e in E if e[0] == s]
         R = self.ask('select r.id, r.who, r.reading from crib r join copy c on c.id=r.id where c.sym=?', (s,))
         read = collections.defaultdict(dict)
         for i, w, a in R:
@@ -242,25 +265,22 @@ class Copies:
         for _, i, _, a, how in E:
             if how == 'ink' and a:
                 read[i]['You'] = a
-        copies = self.ask('select id, line, k, w, d, x is not null from copy where sym=?', (s,))
-        out = {i for i, z in self.gone_by.get(self.who(), ()) if z == s} if self.M else set()
+        copies, aside = self.members(s)                       # aside: what this person took out of the symbol
         if self.M:                                            # as the corrections of master mode leave it
-            copies = [z for z in copies if z[0] not in self.M.fix]
-            for v in self.M.rows.values():
-                if v['sym'] == s:
-                    copies.append((v['id'], v['line'], v['k'], v['w'], v['d'], v['x'] is not None))
-                    for w, a in self.ask('select who, reading from crib where id=?', (v['id'],)):
-                        read[v['id']][w] = a
-                    if v.get('reading'):
-                        read[v['id']]['Reference'] = v['reading']
+            for i in [z[0] for z in copies]:
+                if i in self.M.rows or i in self.gone_by.get(self.who(), {}):
+                    for w, a in self.ask('select who, reading from crib where id=?', (i,)):
+                        read[i][w] = a
+                    if self.M.rows.get(i, {}).get('reading'):
+                        read[i]['Reference'] = self.M.rows[i]['reading']
             left = {z[0] for z in copies}
             for i in [i for i in read if i not in left and 'You' not in read[i]]:
                 del read[i]
         count = lambda z: collections.Counter(z).most_common(8)
-        aside = [z for z in copies if z[0] in out]            # what this person took out of the symbol
-        copies = [z for z in copies if z[0] not in out]
+        out, came = {z[0] for z in aside}, self.gone_by.get(self.who(), {}) if self.M else {}
         for i in out:
             read.pop(i, None)
+        E = [e for e in E if e[4] != 'ink' or e[1] not in out]
         src = [dict(who='All', copies=len(copies), said=count([a for d in read.values() for a in d.values()] + [e[3] for e in E if e[4] != 'ink' and e[3]]))]
         for w, _ in ([('Reference', 0)] if any('Reference' in d for d in read.values()) else []) + self.cribs:
             v = [d[w] for d in read.values() if w in d]
@@ -271,74 +291,243 @@ class Copies:
             for _, i, d, a, how in E:
                 r = self.row(i)
                 L.append(dict(id=i, gone=bool(self.M and i in self.M.gone), line=r['line'], k=r['k'], w=r['w'], d=r['d'], over=d, how=how, photo=r['x'] is not None, read={'You': a} if a else {}))
-            L += [dict(id=i, line=l, k=k, w=w, d=d, photo=bool(p), out=True, read={}) for i, l, k, w, d, p in aside]
+            L += [dict(id=i, line=l, k=k, w=w, d=d, photo=bool(p), out=True, to=self.A.view(self.A.rows[self.A.find(g)])[:2] if g is not None and self.A.find(g) is not None else None, read={}) for i, l, k, w, d, p, g in aside]
         else:
             c = [z for z in copies if who == 'All' or who in read.get(z[0], {})]
             c.sort(key=lambda z: (-len(read.get(z[0], {})), z[0]))
-            L = [dict(id=i, line=l, k=k, w=w, d=d, photo=bool(p), read=read.get(i, {})) for i, l, k, w, d, p in c]
+            L = [dict(id=i, line=l, k=k, w=w, d=d, photo=bool(p), came=i in came, read=read.get(i, {})) for i, l, k, w, d, p in c]
         n = self.A.at.get(s)
-        return dict(symbol=self.A.view(self.A.rows[n]) if n is not None else None, stats=self.stats(s) if who == 'All' and not at else None, sources=src, total=len(L), copies=L[at:at + 24], window=[LEFT, TOP, WIDE, HIGH])
+        return dict(symbol=self.A.view(self.A.rows[n]) if n is not None else None, stats=self.stats(s) if who == 'All' and not at else None, sources=src, shown_out=s in out, total=len(L), copies=L[at:at + 24], window=[LEFT, TOP, WIDE, HIGH])
+
+    def vary(self):
+        """how much the copies of a symbol differ from one another in shape: 0 when they are all the same, 1 when no two have ink in common. worked out once for a book and kept beside it"""
+        f = self.db + '.vary.json'
+        key = [os.path.getsize(self.db), int(os.path.getmtime(self.db))]
+        try:
+            z = json.load(open(f))
+            if z['key'] == key:
+                self.spread = {int(k): v for k, v in z['spread'].items()}
+                return
+        except (OSError, ValueError, KeyError):
+            pass
+        L, by = self.ask('select sym, d from copy where sym in (select sym from copy group by sym having count(*)>1) order by id'), collections.defaultdict(list)
+        for s, d in L:
+            by[s].append(d)
+        o = {}
+        for s, q in by.items():
+            q = [q[k] for k in np.unique(np.linspace(0, len(q) - 1, min(60, len(q))).astype(int))]
+            X = np.stack([self.near.picture(self.near.absolute(d))[0].reshape(-1) for d in q]).astype(np.float32)
+            n, both, k = X.sum(1), X @ X.T, len(q)
+            o[s] = round(1 - float(((both / np.maximum(n[:, None] + n - both, 1)).sum() - k) / (k * (k - 1))), 4)
+        self.spread, self.sorted = o, None
+        try:
+            json.dump(dict(key=key, spread=o), open(f, 'w'))
+        except OSError:
+            pass
+
+    def scales(self):
+        if self.scale is None:
+            try:
+                self.scale = {q[0]: q[1:] for q in self.ask('select sym, confidence, cruciality, influence, others from stat')}
+            except sqlite3.OperationalError:                  # a project made before there were measures
+                self.scale = {}
+        return self.scale
+
+    def table(self, q, refs):
+        """the symbols with their measures. q: kind (many, one or all), sort [measure, 1 or -1] or nothing for the nearest first, fil {measure: t or b and a percentage}, at"""
+        A, v = self.A, self.scales()
+        ids = [r[0] for r in A.rows]
+        net = self.net.get(self.who(), {})
+        V = dict(used=np.array([r[2] for r in A.rows], float))
+        for s, n in net.items():
+            if s in A.at:
+                V['used'][A.at[s]] -= n
+        for k, name in enumerate(('confidence', 'cruciality', 'influence')):
+            V[name] = np.array([np.nan if i not in v or v[i][k] is None else v[i][k] for i in ids], float)
+        w = self.spread or {}
+        V['variance'] = np.array([w.get(i, np.nan) for i in ids], float)
+        near_ = A.score(refs)
+        V['similarity'] = np.clip(near_, 0, 1).astype(float)
+        on = np.ones(len(ids), bool)
+        on[[n for n in {*range(A.first, len(ids)), *A.empty, *(A.at[s] for s in A.bare.get(self.who(), ()) if s in A.at)} if A.off(n)]] = False
+        if q.get('kind') in ('many', 'one'):
+            on &= (V['used'] > 1) == (q['kind'] == 'many')
+        keep = on.copy()
+        for name, f in (q.get('fil') or {}).items():
+            if f:
+                w = np.sort(V[name][on & ~np.isnan(V[name])])
+                n = min(len(w), max(1, round(len(w) * min(100, max(1, int(f[1:]))) / 100)))
+                keep &= (V[name] >= w[-n] if f[0] == 't' else V[name] <= w[n - 1]) if len(w) else False
+        L = np.nonzero(keep)[0]
+        if q.get('sort'):
+            name, way = q['sort']
+            x = V[name][L] * (1 if way > 0 else -1)
+            L = L[np.argsort(np.where(np.isnan(x), np.inf, x), kind='stable')]
+        else:
+            L = L[np.argsort(-near_[L], kind='stable')]
+        at = max(0, int(q.get('at', 0)))
+        top = {k: float(np.nanmax(x[on])) if (on & ~np.isnan(x)).any() else 1. for k, x in V.items()}
+        return dict(total=len(L), top=top, rows=[[A.view(A.rows[n]), {k: None if np.isnan(x[n]) else round(float(x[n]), 4) for k, x in V.items()}] for n in map(int, L[at:at + 40])])
 
     def stats(self, s):
         """the measures of one symbol, each with the share of like symbols that lie below it, and its neighbours in the text and in shape"""
         A, n = self.A, self.A.at.get(s)
         if n is None:
             return None
-        if self.scale is None:                                # symbols that come back are compared with each other, those that stand once likewise
-            try:
-                self.scale = {q[0]: q[1:] for q in self.ask('select sym, confidence, cruciality, influence, others from stat')}
-            except sqlite3.OperationalError:                  # a project made before there were measures
-                self.scale = {}
+        self.scales()
+        if self.sorted is None:                               # symbols that come back are compared with each other, those that stand once likewise
             self.sorted = {(m, k): np.sort([v[k] for i, v in self.scale.items() if v[k] is not None and i in A.at and (A.rows[A.at[i]][2] > 1) == m]) for m in (False, True) for k in range(3)}
         many, v, out = A.rows[n][2] > 1, self.scale.get(s), []
         for k, name in enumerate(('confidence', 'cruciality', 'influence')):
             if v and v[k] is not None:
                 q = self.sorted[many, k]
                 out.append(dict(name=name, value=v[k], above=round(100 * float(np.searchsorted(q, v[k])) / max(1, len(q))), average=round(float(np.mean(q)), 4)))
-        pages, lines = self.ask('select count(distinct side), count(distinct line) from copy where sym=?', (s,))[0]
+        own = s <= -TEAM or self.A.less(s) != 0 or any(z == s for z, _ in self.gone_by.get(self.who(), {}).values())
+        here = ('id in (%s)' % ','.join(str(int(z[0])) for z in self.members(s)[0])) if own else 'sym=%d' % s      # its copies, as this person sees them
+        if self.spread and self.spread.get(s) is not None:
+            q = np.sort(list(self.spread.values()))
+            out.insert(1, dict(name='variance', value=self.spread[s], above=round(100 * float(np.searchsorted(q, self.spread[s])) / len(q)), average=round(float(np.mean(q)), 4)))
+        pages, lines = self.ask(f'select count(distinct side), count(distinct line) from copy where {here}')[0]
+        many_, see = A.view(A.rows[n])[2], lambda i: A.view(A.rows[i])
         total = self.ask('select count(*) from copy')[0][0]
-        rank = 1 + sum(1 for r in A.rows if r[2] > A.rows[n][2])
+        rank = 1 + sum(1 for r in A.rows if r[2] > many_)
         big = lambda i: i in A.at and i != s and (lambda q: q[4] >= 12 or max(y for p in self.near.absolute(q[5]) for _, y in p) - min(y for p in self.near.absolute(q[5]) for _, y in p) >= 22)(A.rows[A.at[i]])
         beside = {}
         for name, d in (('before', -1), ('after', 1)):         # specks between the letters are passed over
-            L = self.ask('select n.sym, count(*) from copy c join copy n on n.line=c.line and n.k=c.k+? where c.sym=? group by n.sym order by 2 desc limit 40', (d, s))
-            beside[name] = [[A.rows[A.at[i]], c] for i, c in L if big(i)][:6]
+            L = self.ask('select n.sym, count(*) from copy c join copy n on n.line=c.line and n.k=c.k+? where c.' + here + ' group by n.sym order by 2 desc limit 40', (d,))
+            beside[name] = [[see(A.at[i]), c] for i, c in L if big(i)][:6]
         P = self.near.absolute(A.rows[n][5])
         like = A.like(P)[2]
-        alike = [[A.rows[k], round(100 * float(like[k]))] for k in map(int, np.argsort(-like, kind='stable')[:60]) if k != n and not A.off(k) and A.rows[k][2] > 1][:6]
+        alike = [[see(k), round(100 * float(like[k]))] for k in map(int, np.argsort(-like, kind='stable')[:60]) if k != n and not A.off(k) and A.rows[k][2] > 1][:6]
         same = [r[2] for r in A.rows if (r[2] > 1) == many]
-        return dict(measures=out, used_average=round(sum(same) / max(1, len(same)), 1), pages=pages, lines=lines, share=round(100 * A.rows[n][2] / max(1, total), 2), rank=rank, others=json.loads(v[3]) if v and v[3] else [], alike=alike, **beside)
+        return dict(measures=out, used_average=round(sum(same) / max(1, len(same)), 1), pages=pages, lines=lines, share=round(100 * many_ / max(1, total), 2), rank=rank, others=json.loads(v[3]) if v and v[3] else [], alike=alike, **beside)
 
-    def apart(self, copy, sym, out):
-        """somebody says that a copy does not belong to a symbol, or takes that back. it counts for them alone; all votes are kept for the weighing"""
-        r = self.row(copy)
-        if not self.M or not r or r['sym'] != sym:
+    # ---- which copies stand together, as one person sees it. nothing here touches the reference: every step is kept as a vote of that person
+    def stands(self, r):
+        """the symbol in which a copy stands for this person; None when they took it out and put it nowhere"""
+        z = self.gone_by.get(self.who(), {}).get(r['id']) if self.M else None
+        return z[1] if z and z[0] == r['sym'] else r['sym']
+
+    def owns(self, i):
+        if i >= 0 or -TEAM < i <= -2_000_000_000:
+            return True
+        if i <= -TEAM:
+            return i in self.teams and self.teams[i][0] == self.who()
+        return self.answer is None or self.answer(-i // 100) is not None
+
+    def tally(self):
+        """how many copies more or fewer every symbol has for this person"""
+        w, net = self.who(), collections.Counter()
+        for i, (s, g) in self.gone_by.get(w, {}).items():
+            r = self.row(i)
+            if r and r['sym'] == s:
+                net[s] += 1
+                if g is not None:
+                    net[g] -= 1
+        self.net[w] = net
+        self.A.bare[w] = {s for s, n in net.items() if n > 0 and s in self.A.at and self.A.rows[self.A.at[s]][2] <= n} | {g for g, z in self.teams.items() if z[0] == w and net[g] >= 0}
+
+    def members(self, s):
+        """the copies of a symbol for this person: [(number, line, place, width, outline, has a photograph)], and those they took out, each with where it went"""
+        L = self.ask('select id, line, k, w, d, x is not null from copy where sym=?', (s,))
+        if not self.M:
+            return L, []
+        v_ = lambda v: (v['id'], v['line'], v['k'], v['w'], v['d'], v['x'] is not None)
+        L = [z for z in L if z[0] not in self.M.fix] + [v_(v) for v in self.M.rows.values() if v['sym'] == s]
+        mine = self.gone_by.get(self.who(), {})
+        took = {i: g for i, (z, g) in mine.items() if z == s}
+        out = [(*z, took[z[0]]) for z in L if z[0] in took]
+        L = [z for z in L if z[0] not in took]
+        for i, (z, g) in mine.items():
+            if g == s:
+                r = self.row(i)
+                if r and r['sym'] == z:
+                    L.append(v_(r))
+        return L, out
+
+    def middle(self, R):
+        """of some copies the one that is most like all the others"""
+        R = [R[k] for k in np.unique(np.linspace(0, len(R) - 1, min(160, len(R))).astype(int))]
+        X = np.stack([self.near.picture(self.near.absolute(r['d']))[0].reshape(-1) for r in R]).astype(np.float32)
+        both, n = X @ X.T, X.sum(1)
+        return R[int((both / np.maximum(n[:, None] + n - both, 1)).mean(1).argmax())]
+
+    def apart(self, q):
+        """somebody says that copies do not belong to a symbol, and perhaps where they do: in another symbol, or in a new group of their own. or takes that back.
+        it counts for them alone; all votes are kept for the weighing"""
+        w, s, out, goal = self.who(), int(q['sym']), bool(q['out']), q.get('goal')
+        I = list(dict.fromkeys(int(i) for i in (q['ids'] if 'ids' in q else [q['id']])))
+        if not self.M or not 0 < len(I) <= 500:
             raise ValueError
-        w = self.who()
+        self.own()
         with self.lock:
-            c = self.M.open()
-            with c:
-                c.execute('insert into apart(who, copy, sym, at, out) values(?,?,?,?,?)', (w, copy, sym, time.strftime('%Y-%m-%dT%H:%M:%S%z'), int(bool(out))))
-            c.close()
-            (set.add if out else set.discard)(self.gone_by.setdefault(w, set()), (copy, sym))
-        return dict(out=bool(out), symbol=self.A.view(self.A.rows[self.A.at[sym]]))
+            if self.A.find(s) is None or not self.owns(s):
+                raise ValueError
+            R = [self.row(i) for i in I]
+            for r in R:                                       # only what stands there can be taken out, only what was taken out can come back
+                if not r or (self.stands(r) != s if out else r['sym'] != s or self.stands(r) == s):
+                    raise ValueError
+            new = out and goal == 'new'
+            if not out:
+                goal = None
+            elif not new and goal is not None:
+                goal = int(goal)
+                n = self.A.find(goal)
+                if n is None or goal == s or not self.owns(goal) or self.A.off(n) and any(r['sym'] != goal for r in R):
+                    raise ValueError
+            if new and sum(1 for z in self.teams.values() if z[0] == w) >= 2000:
+                raise ValueError
+            at, c = time.strftime('%Y-%m-%dT%H:%M:%S%z'), self.M.open()
+            try:
+                with c:
+                    if new:
+                        m = self.middle(R)
+                        k = 1 + max([z[1] for z in self.teams.values() if z[0] == w], default=0)
+                        goal = -(TEAM + c.execute('insert into team(who, k, w, d, at) values(?,?,?,?,?)', (w, k, m['w'], m['d'], at)).lastrowid)
+                    back = [not out or goal == r['sym'] for r in R]       # added to the symbol it came from: that is, put back
+                    c.executemany('insert into apart(who, copy, sym, at, out, goal) values(?,?,?,?,?,?)', [(w, r['id'], r['sym'], at, int(not b), None if b else goal) for r, b in zip(R, back)])
+            finally:
+                c.close()
+            if new:
+                self.teams[goal] = (w, k, m['w'], m['d'])
+            mine = self.gone_by.setdefault(w, {})
+            for r, b in zip(R, back):
+                mine.pop(r['id'], None) if b else mine.__setitem__(r['id'], (r['sym'], goal))
+            self.seen.pop(w, None)
+            self.own()
+            v = lambda i: self.A.view(self.A.rows[self.A.find(i)])
+            return dict(out=out, symbol=v(s), other=v(goal) if goal is not None else None)
+
+    def goals(self, q):
+        """the symbols that some copies are most like, to choose where they belong"""
+        self.own()
+        s, at = int(q['sym']), max(0, int(q.get('at', 0)))
+        R = [r for r in (self.row(int(i)) for i in q['like'][:12]) if r]
+        v = np.mean([self.A.like(self.near.absolute(r['d']))[2] for r in R], 0)
+        L = []
+        for n in map(int, np.argsort(-v, kind='stable')):
+            if not self.A.off(n) and self.A.rows[n][0] != s:
+                L.append(self.A.view(self.A.rows[n]))
+                if len(L) >= at + 24:
+                    break
+        return dict(symbols=L[at:])
 
     def votes(self):
-        """for the export: every copy that somebody took out of its symbol, by how many, and how many worked on that very copy without doing so"""
+        """for the export: every copy that somebody took out of its symbol: {(copy, symbol, where to or None): [(who, when)]}"""
         c = self.M.open()
-        L = c.execute('select who, copy, sym, at from apart where n in (select max(n) from apart group by who, copy, sym) and out=1').fetchall()
+        L = c.execute('select who, copy, sym, at, goal from apart where n in (select max(n) from apart group by who, copy) and out=1').fetchall()
         c.close()
         by = collections.defaultdict(list)
-        for w, i, s, at in L:
-            by[i, s].append((w, at))
+        for w, i, s, at, g in L:
+            by[i, s, g].append((w, at))
         return by
 
     def lens(self, s, full=False):
         """how a symbol looks when all its copies are laid on each other: where they stand on the line, their shape, their form in numbers, and its place among all symbols"""
         A, n, S = self.A, self.A.at.get(s), self.near.S
-        if n is None:
+        if n is None or not self.owns(s):
             return None
-        L = self.ask('select d, id, line, x is not null from copy where sym=? order by id', (s,)) or [(A.rows[n][5], s, '', 0)]
+        L = [(z[4], z[0], z[1], z[5]) for z in sorted(self.members(s)[0])] or [(A.rows[n][5], s, '', 0)]
         L = [L[k] for k in np.unique(np.linspace(0, len(L) - 1, min(160, len(L))).astype(int))]
         shape, place, mid, each = np.zeros((64, 64)), np.zeros((64, 64)), [], []
         if full:                                              # the outlines themselves, for the large view
@@ -372,7 +561,7 @@ class Copies:
         order = np.argsort(((Q - me) ** 2).sum(1)) if len(Q) else []
         r2 = lambda v: [round(float(q), 2) for q in v]
         return dict(copies=len(L), shape=code(shape), space=code(place), here={k: round(float(v), 2) for k, v in words(mean).items()}, average={k: round(float(v), 2) for k, v in words(A.F[many].mean(0) if many.any() else mean).items()},
-                    varies=round(float(np.std(mid)), 1), map=dict(me=r2(me), dots=[r2(q) for q in Q], ids=[A.rows[k][0] for k in common], near=[[A.rows[common[k]], r2(Q[k])] for k in [order[j] for j in (3, 8, 15, 25, 38, 55, 78, 105, 140, 185, 240, 310, 390, 480, 590, 720, 860, 1010, 1180, 1350) if j < len(order)]]))
+                    varies=round(float(np.std(mid)), 1), map=dict(me=r2(me), dots=[r2(q) for q in Q], ids=[A.rows[k][0] for k in common], near=[[A.view(A.rows[common[k]]), r2(Q[k])] for k in [order[j] for j in (3, 8, 15, 25, 38, 55, 78, 105, 140, 185, 240, 310, 390, 480, 590, 720, 860, 1010, 1180, 1350) if j < len(order)]]))
 
     # ---- working on any copy
     def shape(self, i):
@@ -383,7 +572,8 @@ class Copies:
         P = self.near.absolute(r['d'])
         A, c = self.near.picture(P)
         s = self.A.score([dict(m=base64.b64encode(np.packbits(A.reshape(-1)).tobytes()).decode(), cy=c, w=1, v={})])
-        n = self.A.at.get(r['sym'])
+        at = self.stands(r)
+        n = self.A.at.get(r['sym'] if at is None else at)
         mid, p, rows = r['w'] / 2, [], []
         for k in np.argsort(-s, kind='stable')[:200]:
             z = self.A.rows[k]
@@ -392,10 +582,10 @@ class Copies:
             q = np.concatenate([np.array(u) for u in self.near.absolute(z[5])])
             lo, hi = q.min(0), q.max(0)
             p += [z[0], int(round(100 * min(1, float(s[k])))), int(round(mid - (lo[0] + hi[0]) / 2)), int(round(c - (lo[1] + hi[1]) / 2))]
-            rows.append(z)
+            rows.append(self.A.view(z))
             if len(rows) == 24:
                 break
-        return dict(shape=[r['id'], self.A.rows[n][2] if n is not None else 1, r['w'], r['d'], p, [-95, -120, r['w'] + 190, 215], [None, None, None], (self.A.rows[n][1] if n is not None else '') or ''],
+        return dict(shape=[r['id'], max(1, self.A.view(self.A.rows[n])[2]) if n is not None else 1, r['w'], r['d'], p, [-95, -120, r['w'] + 190, 215], [None, None, None], (self.A.rows[n][1] if n is not None else '') or ''],
                     symbols=rows, line=r['line'], place=r['k'], first=(self.first(i) or r)['d'], gone=bool(self.M and i in self.M.gone))
 
     def meta(self, i):

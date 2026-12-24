@@ -205,7 +205,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == '/apart':                                # this copy is not of this symbol (or it is, after all)
             try:
                 d = json.loads(body)
-                return self.out(json.dumps(book().apart(int(d['id']), int(d['sym']), bool(d['out'])), ensure_ascii=False).encode())
+                return self.out(json.dumps(book().goals(d) if 'like' in d else book().apart(d), ensure_ascii=False).encode())
             except Exception as e:
                 return self.out(json.dumps({'error': type(e).__name__}).encode(), code=400)
         if self.path == '/symbol':                               # one symbol: its copies, what the cribs read, what the player did
@@ -215,9 +215,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.out(json.dumps({'error': type(e).__name__}).encode(), code=400)
         if self.path == '/near':                                 # the symbols of the book, the nearest first
             try:
+                q = json.loads(body)
                 if book():
                     book().own()                                 # the drawings of the player are part of the alphabet
-                return self.out(gzip.compress(json.dumps(alphabet().ask(json.loads(body)), ensure_ascii=False, separators=(',', ':')).encode(), 5), packed=True)
+                return self.out(gzip.compress(json.dumps(book().table(q['table'], q.get('refs') or []) if 'table' in q else alphabet().ask(q), ensure_ascii=False, separators=(',', ':')).encode(), 5), packed=True)
             except Exception as e:
                 return self.out(json.dumps({'error': type(e).__name__}).encode(), code=400)
         if self.path == '/review':                               # shows how a drawing will be read; keeps nothing
