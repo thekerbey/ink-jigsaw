@@ -53,6 +53,24 @@ def book(N={}):
         return N['a']
 
 
+def traces(N={}):
+    """what is done on the page, in numbers (visits.py)"""
+    with ONE:
+        if 'a' not in N:
+            from visits import Trace
+            N['a'] = Trace(P)
+        return N['a']
+
+
+def bugs(N={}):
+    """the reports of mistakes (bugs.py)"""
+    with ONE:
+        if 'a' not in N:
+            from bugs import Bugs
+            N['a'] = Bugs(P)
+        return N['a']
+
+
 def answer(n):
     c = db()
     r = c.execute('select id, answer from answers where n=?', (n,)).fetchone()
@@ -174,6 +192,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if m[1] == 'wide':
                 return self.out(b.photo(r['id'], (-110, -230, r['w'] + 220, 445), 2.2), 'image/webp', keep=True)
             return self.out(gzip.compress(json.dumps(dict(id=r['id'], line=r['line'], w=r['w'], first=b.write(b.near.absolute(r['d'])), now=b.M.of(r['id']), lines=b.lines(r), around=[dict(line=l, d=d) for _, l, d in b.around(r['id'], -230, 215)]), ensure_ascii=False).encode()), packed=True)
+        if p.startswith('/bug/'):                                # the report said back
+            return self.out(json.dumps(dict(said=bugs().said('', p[5:]))).encode())
         if p == '/history':                               # every commit, newest first
             with LOCK:
                 c = db()
@@ -190,7 +210,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         n = int(self.headers.get('Content-Length') or 0)
-        if not self.ours() or self.path not in ('/save', '/review', '/near', '/symbol', '/master', '/apart') or not 0 < n < 2_000_000 or 'json' not in self.headers.get('Content-Type', ''):
+        if not self.ours() or self.path not in ('/save', '/review', '/near', '/symbol', '/master', '/apart', '/bug', '/trace') or not 0 < n < 2_000_000 or 'json' not in self.headers.get('Content-Type', ''):
             return self.out(b'{}', code=403)
         body = self.rfile.read(n)
         if self.path == '/master':                               # a correction of the reference itself (master.py)
@@ -202,6 +222,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.out(json.dumps(r).encode())
             except Exception as e:
                 return self.out(json.dumps({'error': type(e).__name__}).encode(), code=400)
+        if self.path == '/trace':                                # taps, drags and the length of the visit, in a few bytes (visits.py)
+            try:
+                return self.out(json.dumps(dict(on=traces().add('', json.loads(body)))).encode())
+            except Exception as e:
+                return self.out(json.dumps({'error': type(e).__name__}).encode(), code=400)
+        if self.path == '/bug':                                  # somebody tells of a mistake in the game (bugs.py)
+            try:
+                return self.out(json.dumps(dict(key=bugs().add('', json.loads(body)))).encode())
+            except Exception as e:
+                return self.out(json.dumps({'error': type(e).__name__}).encode(), code=429 if type(e).__name__ == 'Full' else 400)
         if self.path == '/apart':                                # this copy is not of this symbol (or it is, after all)
             try:
                 d = json.loads(body)
@@ -218,7 +248,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 q = json.loads(body)
                 if book():
                     book().own()                                 # the drawings of the player are part of the alphabet
-                return self.out(gzip.compress(json.dumps(book().film(str(q['film'])) if 'film' in q else book().table(q['table'], q.get('refs') or []) if 'table' in q else alphabet().ask(q), ensure_ascii=False, separators=(',', ':')).encode(), 5), packed=True)
+                return self.out(gzip.compress(json.dumps(dict(order=book().order(q['order'])) if 'order' in q else book().film(str(q['film'])) if 'film' in q else book().table(q['table'], q.get('refs') or []) if 'table' in q else alphabet().ask(q), ensure_ascii=False, separators=(',', ':')).encode(), 5), packed=True)
             except Exception as e:
                 return self.out(json.dumps({'error': type(e).__name__}).encode(), code=400)
         if self.path == '/review':                               # shows how a drawing will be read; keeps nothing

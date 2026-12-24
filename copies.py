@@ -1,6 +1,6 @@
 """every piece of ink of a book: which symbol it is a copy of, where it stands on the page, and what the cribs (printed editions, other transcriptions) read there.
 and what the player adds: each drawing joins the symbol that it is near enough to, or becomes a new symbol. cribs are only shown; nothing here ever changes them"""
-import base64, collections, io, json, math, os, sqlite3, threading, time
+import base64, collections, hashlib, io, json, math, os, sqlite3, threading, time
 import numpy as np
 from PIL import Image
 LEFT, TOP, WIDE, HIGH = 105, -112, 210, 194                    # the window round a copy, 100 to a line pitch
@@ -362,6 +362,16 @@ class Copies:
         on[[n for n in {*range(A.first, len(ids)), *A.empty, *(A.at[s] for s in A.bare.get(self.who(), ()) if s in A.at)} if A.off(n)]] = False
         if q.get('kind') in ('many', 'one'):
             on &= (V['used'] > 1) == (q['kind'] == 'many')
+        crowd, often = self.work()
+        if crowd >= self.CROWD:                               # how often copies of a symbol were done, by all together
+            V['completed'] = np.zeros(len(ids))
+            for i, c in often.items():
+                r = self.row(i)
+                if r and r['sym'] in A.at:
+                    V['completed'][A.at[r['sym']]] += c
+        if q.get('done') in ('yes', 'no'):                    # what this person has worked on
+            mine = {e[0] for e in self.own() if e[4] == 'ink'}
+            on &= np.array([i in mine for i in ids]) == (q['done'] == 'yes')
         keep = on.copy()
         for name, f in (q.get('fil') or {}).items():
             if f:
@@ -377,7 +387,52 @@ class Copies:
             L = L[np.argsort(-near_[L], kind='stable')]
         at = max(0, int(q.get('at', 0)))
         top = {k: float(np.nanmax(x[on])) if (on & ~np.isnan(x)).any() else 1. for k, x in V.items()}
-        return dict(total=len(L), top=top, rows=[[A.view(A.rows[n]), {k: None if np.isnan(x[n]) else round(float(x[n]), 4) for k, x in V.items()}] for n in map(int, L[at:at + 40])])
+        return dict(total=len(L), top=top, crowd=crowd >= self.CROWD, rows=[[A.view(A.rows[n]), {k: None if np.isnan(x[n]) else round(float(x[n]), 4) for k, x in V.items()}] for n in map(int, L[at:at + 40])])
+
+    crowd = staticmethod(lambda: (0, 1, {}))                 # which of how many people is asking, and how many others have answered each shape
+
+    work = staticmethod(lambda: (1, {}))                     # how many people have answered anything, and how often each shape was answered
+    CROWD = 3                                                # from so many people on, completeness is shown as a measure of its own
+
+    def order(self, ids):
+        """the order in which the shapes come to a person: a random mixture of their own. about three of every five are drawn from those with much influence, cruciality and variance,
+        the more the likelier. the others are drawn so that every profile, much, middling or little of each of the three, comes up again and again: a reader trained only on the hardest
+        shapes would be a one-sided one. shapes that others have not answered yet are likelier, and everybody leans towards another part of the pack. so the work spreads evenly, with some repeats"""
+        ids = list(dict.fromkeys(int(i) for i in ids))[:20000]
+        v, w = self.scales(), self.spread or {}
+        sym = [(self.row(i) or dict(sym=None))['sym'] for i in ids]
+        R = []
+        for k in range(3):                                    # each measure as a place from 0 to 1 among these shapes; unknown counts as the middle
+            x = np.array([(v[s][2 - k] if k < 2 else w.get(s)) if s in v or k == 2 else None for s in sym], object)
+            x = np.array([np.nan if z is None else float(z) for z in x])
+            p, ok = np.full(len(x), .5), ~np.isnan(x)
+            if ok.sum() > 1:
+                q = np.sort(x[ok])
+                p[ok] = (np.searchsorted(q, x[ok], 'left') + np.searchsorted(q, x[ok], 'right')) / 2 / len(q)
+            R.append(p)
+        P = np.stack(R, 1).reshape(len(ids), 3)
+        cell = [tuple(int(z) for z in np.minimum(2, p * 3)) for p in P]
+        me, many, done = self.crowd()
+        draw = np.random.default_rng(int(hashlib.sha256(('mix' + self.who()).encode()).hexdigest()[:12], 16))
+        part = np.random.default_rng(203).permutation(len(ids)) % many == me % many       # my part of the pack
+        lean = np.log(np.where(part, 3., 1.)) - 1.2 * np.log1p([done.get(i, 0) for i in ids])
+        luck = lambda: draw.gumbel(size=len(ids))             # drawing by weight without putting back
+        lead = [int(n) for n in np.argsort(9 * P.mean(1) + lean + luck())]
+        lots, had, used, out = collections.defaultdict(list), collections.Counter(), set(), []
+        for n in np.argsort(lean + luck()):
+            lots[cell[n]].append(int(n))
+        while len(out) < len(ids):
+            if draw.random() < .6:
+                n = lead.pop()
+            else:                                             # one of the profiles that had few turns so far
+                L = [c for c in sorted(lots) if lots[c]]
+                w = np.array([1 / (1 + had[c]) ** 2 for c in L])
+                n = lots[L[draw.choice(len(L), p=w / w.sum())]].pop() if L else lead.pop()
+            if n not in used:
+                used.add(n)
+                out.append(n)
+                had[cell[n]] += 1
+        return [ids[n] for n in out]
 
     def film(self, k):
         """real cases of this book that show what a measure is: symbols with much and with little of it, their copies, and a piece of a real page"""

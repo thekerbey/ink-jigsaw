@@ -96,3 +96,7 @@ Use the name that `tailscale serve` prints.
 MIT, see [LICENSE](LICENSE).
 
 **Cribs.** `python build.py pages -o projects/mine --crib "Smith 1954=smith.tsv"` adds how somebody else reads the ink: a tsv with page image, line, place in line, reading. It may be given several times. Projects built before this keep working, without the pages of symbols.
+
+## What is recorded
+
+Everything stays on the computer that runs the jigsaw, in the folder of the project. Besides the answers these are: `trace.sqlite`, the visits with their length, device and screen, and every tap, drag and scroll as a few bytes (no pictures, nothing that is typed; `python visits.py projects/mybook` shows it), and `bugs.sqlite`, the reports sent with the bug button together with the last steps before them (`python bugs.py projects/mybook`). If others play on your computer, tell them so.
