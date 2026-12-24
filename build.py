@@ -194,7 +194,18 @@ def main():
         s[[i for i, q in enumerate(LIB) if q == k]] = 0
         doubt[k] = 1 - float(s.max())
     own = set(LIB)
-    T = sorted((k for k in order if k not in own), key=lambda k: -len(M[k]) * doubt[k])[:a.shapes]
+    # a symbol is crucial when its copies often stand next to doubtful shapes: the doubt of the shapes on both sides of each copy, added up
+    rows = collections.defaultdict(list)
+    for i, z in enumerate(A):
+        rows[z['page'], z['line']].append((z['place'], i))
+    crucial = collections.Counter()
+    for q in rows.values():
+        q = [int(who[i]) for _, i in sorted(q)]
+        for n_, k in enumerate(q):
+            near = [doubt[x] for x in q[max(0, n_ - 1):n_] + q[n_ + 1:n_ + 2]]
+            crucial[k] += sum(near) / len(near) if near else 0
+    # first the shapes that are both unsure and crucial. the root is taken so that a common but clear letter does not lead
+    T = sorted((k for k in order if k not in own), key=lambda k: -doubt[k] * crucial[k] ** .5)[:a.shapes]
     os.makedirs(os.path.join(a.out, 'photos'), exist_ok=True)
     shapes, full, meta = [], {}, {}
     byp = collections.defaultdict(list)
@@ -229,9 +240,9 @@ def main():
             y, x = np.unravel_index(s.argmax(), s.shape)
             R.append((float(s[y, x]), i, int(round((x - 3) / S)), int(round((y - 3) / S)), int(round(100 * min(1, c[y, x] / area[i])))))
         R.sort(reverse=True)
-        shapes.append([k, len(M[k]), z['w'], path(z['polys']), [v for _, i, x, y, f in R[:24] for v in (i, f, x, y)], [-95, -120, z['w'] + 190, 215]])
+        shapes.append([k, len(M[k]), z['w'], path(z['polys']), [v for _, i, x, y, f in R[:24] for v in (i, f, x, y)], [-95, -120, z['w'] + 190, 215], [round(100 * (1 - doubt[k])), round(crucial[k], 1), len(M[k])]])
         full[k] = shapes[-1][3]
-        meta[k] = dict(page=z['page'], line=z['line'], place_in_line=z['place'], box=z['box'], line_pitch=round(z['pitch'], 2), copies=len(M[k]), doubt=round(doubt[k], 3), rank=rank,
+        meta[k] = dict(page=z['page'], line=z['line'], place_in_line=z['place'], box=z['box'], line_pitch=round(z['pitch'], 2), copies=len(M[k]), doubt=round(doubt[k], 3), crucial=round(crucial[k], 2), rank=rank,
                        all_copies=[[A[i]['page'], A[i]['line'], A[i]['place'], A[i]['box']] for i in M[k]])
     tops = [min(y for u in A[face[k]]['polys'] for _, y in u) for k in LIB]
     cfg = dict(title=a.title, dir=a.direction, low=LOW, high=round(float(np.median(tops))))
