@@ -116,7 +116,7 @@ def layouts(db):
                 T[who][now] += min(30., max(0., t - before))
             before = t
             if kind == 'page' and (name or '').startswith('layout '):
-                new = name[7:]
+                new = name[7:].split()[0]                    # what follows is how large they made the sections
                 if now and now != new and 'phone' not in (now, new):
                     picked[new] += 1
                 now = new
