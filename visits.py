@@ -102,6 +102,29 @@ def visit(db, n):
     return out
 
 
+def layouts(db):
+    """which layout people choose on a wide screen and which they stay with: {person: {layout: seconds at work}}, the last layout of each, and how often each was picked by hand.
+    a pause of more than half a minute does not count as work"""
+    c = sqlite3.connect(db)
+    V = c.execute('select n, who from visit order by n').fetchall()
+    c.close()
+    T, last, picked = collections.defaultdict(collections.Counter), {}, collections.Counter()
+    for n, who in V:
+        now, before = None, None
+        for t, kind, name, _ in visit(db, n):
+            if now and before is not None:
+                T[who][now] += min(30., max(0., t - before))
+            before = t
+            if kind == 'page' and (name or '').startswith('layout '):
+                new = name[7:]
+                if now and now != new and 'phone' not in (now, new):
+                    picked[new] += 1
+                now = new
+        if now and now != 'phone':
+            last[who] = now
+    return {w: {k: round(v) for k, v in x.items()} for w, x in T.items()}, last, picked
+
+
 if __name__ == '__main__':
     import sys
     sys.stdout.reconfigure(encoding='utf8')
@@ -121,5 +144,10 @@ if __name__ == '__main__':
     print(f'{len(V)} visits by {len({v[1] for v in V})} people, {m(sum(v[4] for v in V))} minutes at work, {packed / 1000:.1f} KB in all, {packed / max(1, sum(v[4] for v in V)) * 3.6:.1f} KB for an hour\n')
     use = collections.Counter(name for v in V for _, kind, name, _ in visit(db, v[0]) if kind == 'tap')
     print('tapped most:', ', '.join(f'{k} {x}' for k, x in use.most_common(12)), '\n')
+    T, last, picked = layouts(db)
+    if last:                                                  # one person, one vote: what somebody uses most by the time spent, not who is here longest
+        most = collections.Counter(max((k for k in x if k != 'phone'), key=lambda k: x[k]) for x in T.values() if any(k != 'phone' for k in x))
+        print('layout on a computer, by people:', ', '.join(f'{k} {n}' for k, n in most.most_common()), '| used last:', ', '.join(f'{k} {n}' for k, n in collections.Counter(last.values()).most_common()), '| changed to by hand:', ', '.join(f'{k} {n}x' for k, n in picked.most_common()) or 'never')
+        print('minutes at work:', ', '.join(f'{k} {sum(x.get(k, 0) for x in T.values()) / 60:.0f}' for k in sorted({k for x in T.values() for k in x})), '\nenough to choose the default from: ' + ('yes' if len(last) >= 10 else f'not yet, {len(last)} of 10 people'), '\n')
     for v in V[-40:]:
         print(f'{v[0]:4d}  {time.strftime("%Y-%m-%d %H:%M", time.localtime(v[2]))}  {(v[1] or "owner")[:9]:<9}  open {m(v[3] - v[2]):>6}  at work {m(v[4]):>6}  {v[5]:4d} taps {v[6]:4d} drags  {v[7]} {v[8]}')
