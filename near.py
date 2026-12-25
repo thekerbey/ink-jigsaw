@@ -211,17 +211,33 @@ class Alphabet:
                 return self.kept[k]
         with self.lock:
             s = self.score(refs)
-            fam = collections.defaultdict(list)
+            fam, (moved, joined) = collections.defaultdict(list), self.kin.get(self.me(), ({}, {}))
             for n in np.argsort(-s, kind='stable'):
                 if self.off(int(n)):
                     continue
-                fam[int(self.who[n])].append(int(n))
+                fam[self.home(int(n), moved, joined)].append(int(n))
             o = sorted(fam.items(), key=lambda z: -float(s[z[1][:2]].mean()))
         with self.lock:
             self.kept[k] = o
             while len(self.kept) > 6:
                 self.kept.popitem(last=False)
         return o
+
+    kin = {}                                                # by person: (symbols they moved: {symbol: head of the family}, families they merged: {head: head})
+
+    def home(self, n, moved, joined):
+        """the family of a symbol as this person has it: the number of its main symbol, or 'number:mark' for a family that somebody opened"""
+        h = moved.get(self.rows[n][0])
+        h = self.rows[int(self.who[n])][0] if h is None else h
+        for _ in range(60):
+            if h not in joined:
+                break
+            h = joined[h]
+        return h
+
+    def face(self, h):
+        """the main symbol of a family"""
+        return self.rows[self.find(int(str(h).split(':')[0]))]
 
     def view(self, r):
         """a symbol as this person sees it"""
@@ -235,8 +251,11 @@ class Alphabet:
         if 'ids' in q:
             return dict(symbols=[self.view(self.rows[n]) for n in (self.find(int(i)) for i in q['ids'][:500] if not self.owns or self.owns(int(i))) if n is not None])
         o = self.order(q['refs'])
+        if 'of' in q:                                        # more of the family with this head
+            L, a = next((L for h, L in o if str(h) == str(q['of'])), []), int(q['at'])
+            return dict(symbols=[self.view(self.rows[n]) for n in L[a:a + 40]])
         if 'row' in q:
             L, a = o[int(q['row'])][1], int(q['at'])
             return dict(symbols=[self.view(self.rows[n]) for n in L[a:a + 40]])
         a = int(q.get('from', 0))
-        return dict(rows=len(o), symbols=sum(len(L) for _, L in o), next=[dict(row=n, head=self.view(self.rows[h]), size=len(L), first=[self.view(self.rows[z]) for z in L[:12]]) for n, (h, L) in enumerate(o[a:a + 14], a)])
+        return dict(rows=len(o), symbols=sum(len(L) for _, L in o), next=[dict(row=n, fam=h, head=self.view(self.face(h)), size=len(L), first=[self.view(self.rows[z]) for z in L[:12]]) for n, (h, L) in enumerate(o[a:a + 14], a)])

@@ -61,6 +61,8 @@ class Copies:
             for w, i, s, g in c.execute('select who, copy, sym, goal from apart where n in (select max(n) from apart group by who, copy) and out=1'):
                 self.gone_by.setdefault(w, {})[i] = s, g
             c.close()
+            if alphabet:
+                self.kin_load()
 
     def ask(self, q, v=()):
         c = sqlite3.connect(f'file:{self.db}?mode=ro', uri=True, timeout=20)
@@ -641,6 +643,96 @@ class Copies:
             self.own()
             v = lambda i: self.A.view(self.A.rows[self.A.find(i)])
             return dict(out=out, symbol=v(s), other=v(goal) if goal is not None else None)
+
+    # ---- the families of the alphabet, as each person arranges them. every step is kept; the last can be taken back. it counts for them, and as a vote for all (export.py)
+    def kin_load(self):
+        c = self.M.open()
+        try:
+            c.execute('create table if not exists kin(n integer primary key autoincrement, who text, at text, did text, gone integer default 0)')
+            c.commit()
+            L = c.execute('select who, did from kin where gone=0 order by n').fetchall()
+        finally:
+            c.close()
+        K = {}
+        for w, d in L:
+            moved, joined = K.setdefault(w, ({}, {}))
+            d = json.loads(d)
+            if d['do'] == 'move':
+                moved.update({i: d['to'] for i in d['ids']})
+                joined.pop(d['to'], None) if d.get('new') else None
+            else:
+                a = d['heads'][0]
+                for b in d['heads'][1:]:
+                    joined[b] = a
+                joined.pop(a, None)
+        with self.A.lock:
+            self.A.kin = K
+            self.A.kept.clear()
+
+    def kin(self, q):
+        w, A, do = self.who(), self.A, q['do']
+        if not self.M or not A:
+            raise ValueError
+        self.own()
+        mine = lambda i: A.find(int(i)) is not None and self.owns(int(i))
+        moved, joined = A.kin.get(w, ({}, {}))
+        head = lambda i: A.home(A.at[int(i)], moved, joined)
+        face = lambda h: int(str(h).split(':')[0])
+        known = lambda h: mine(face(h)) and (':' not in str(h) or h in set(moved.values())) and h not in joined      # a family that is there
+        if do == 'near':                                      # the main symbols of the families, the one that is most like these symbols first
+            I = [int(i) for i in q['ids'][:12]]
+            if not I or not all(map(mine, I)):
+                raise ValueError
+            v = np.mean([A.like(self.near.absolute(A.rows[A.at[i]][5]))[2] for i in I], 0)
+            here, seen, L, at = {head(i) for i in I}, set(), [], max(0, int(q.get('at', 0)))
+            for n in map(int, np.argsort(-v, kind='stable')):
+                if A.off(n):
+                    continue
+                h = A.home(n, moved, joined)
+                if h in seen or h in here:
+                    continue
+                seen.add(h)
+                L.append([h, A.view(A.face(h))])
+                if len(L) >= at + 30:
+                    break
+            return dict(heads=L[at:])
+        c = self.M.open()
+        try:
+            if do == 'undo':
+                r = c.execute('select max(n) from kin where who=? and gone=0', (w,)).fetchone()[0]
+                if not r:
+                    raise ValueError
+                with c:
+                    c.execute('update kin set gone=1 where n=?', (r,))
+            else:
+                if c.execute('select count(*) from kin where who=?', (w,)).fetchone()[0] >= (5000 if w else 50_000):
+                    raise ValueError
+                if do == 'move':
+                    I = list(dict.fromkeys(int(i) for i in q['ids']))
+                    new = q['to'] == 'new'
+                    if not 0 < len(I) <= 500 or not all(map(mine, I)) or not new and not known(q['to']):
+                        raise ValueError
+                    to = I[0] if new else q['to']
+                    if new and len(I) > 2:                    # the one that is most like all others gives its face to the group
+                        X = np.stack([np.unpackbits(A.P[A.at[i]]) for i in I[:160]]).astype(np.float32)
+                        b, n = X @ X.T, X.sum(1)
+                        to = I[int((b / np.maximum(n[:, None] + n - b, 1)).mean(1).argmax())]
+                    if new:
+                        to = f'{to}:{os.urandom(4).hex()}'
+                    d = dict(do='move', ids=I, to=to, was=[head(i) for i in I], **(dict(new=1) if new else {}))
+                elif do == 'merge':
+                    H = list(dict.fromkeys(q['heads'][:50]))
+                    if len(H) < 2 or not all(map(known, H)):
+                        raise ValueError
+                    d = dict(do='merge', heads=H)
+                else:
+                    raise ValueError
+                with c:
+                    c.execute('insert into kin(who, at, did) values(?,?,?)', (w, time.strftime('%Y-%m-%dT%H:%M:%S%z'), json.dumps(d)))
+        finally:
+            c.close()
+        self.kin_load()
+        return dict(done=do, fam=d['to'] if do == 'move' else d['heads'][0], head=A.view(A.face(d['to'] if do == 'move' else d['heads'][0]))) if do != 'undo' else dict(done=do)
 
     def goals(self, q):
         """the symbols that some copies are most like, to choose where they belong"""

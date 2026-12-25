@@ -218,7 +218,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         n = int(self.headers.get('Content-Length') or 0)
-        if not self.ours() or self.path not in ('/save', '/review', '/near', '/symbol', '/master', '/apart', '/bug', '/trace') or not 0 < n < 2_000_000 or 'json' not in self.headers.get('Content-Type', ''):
+        if not self.ours() or self.path not in ('/save', '/review', '/near', '/symbol', '/master', '/apart', '/kin', '/bug', '/trace') or not 0 < n < 2_000_000 or 'json' not in self.headers.get('Content-Type', ''):
             return self.out(b'{}', code=403)
         body = self.rfile.read(n)
         if self.path == '/master':                               # a correction of the reference itself (master.py)
@@ -240,6 +240,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.out(json.dumps(dict(key=bugs().add('', json.loads(body)), reply=bugs().ready())).encode())
             except Exception as e:
                 return self.out(json.dumps({'error': type(e).__name__}).encode(), code=429 if type(e).__name__ == 'Full' else 400)
+        if self.path == '/kin':                                  # the families of the alphabet, arranged by hand (copies.py)
+            try:
+                return self.out(json.dumps(book().kin(json.loads(body)), ensure_ascii=False).encode())
+            except Exception as e:
+                return self.out(json.dumps({'error': type(e).__name__}).encode(), code=400)
         if self.path == '/apart':                                # this copy is not of this symbol (or it is, after all)
             try:
                 d = json.loads(body)
