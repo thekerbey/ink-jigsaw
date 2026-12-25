@@ -30,7 +30,7 @@ def draw(lines, w):
 
 def pen_wide(r):
     """is this closed place shaped like a stroke of the pen: long, and no wider than a stroke? then it is the inside of an outline, also where the ink
-    has faded and we have none (learnt from Aaron's first drawing). a hole, as in samekh, is rounder or wider"""
+    has faded and we have none (learnt from the first drawings). a hole, as in samekh, is rounder or wider"""
     half = float(nd.distance_transform_edt(r).max())
     return r.sum() >= 60 and half <= 9 and r.sum() / half ** 2 >= 7
 
