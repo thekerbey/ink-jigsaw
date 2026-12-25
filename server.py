@@ -162,11 +162,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.out(gzip.compress(h.encode()), 'text/html; charset=utf-8', packed=True)
         if p == f'/shapes-{VER}':
             return self.out(SHAPES, packed=True, keep=True)
-        m = re.fullmatch(r'/photo/(\d+)p(\d{1,3})\.webp', p)
+        m = re.fullmatch(r'/photo/(\d+)p(\d{1,3})(?:x(\d{3}))?\.webp', p)
         if m:                                                     # the paper behind the ink, wide enough for the whole page; the width of the shape comes from the page (sheet in app.html)
             w, r = int(m[2]), book() and book().row(int(m[1]))
-            x = max(w / 2 + 95, 175)
-            b = r and book().photo(r['id'], (w / 2 - x, -250, 2 * x, 400), 2.4)
+            x = min(700, max(w / 2 + 95, 175, int(m[3] or 0)))      # a wide screen asks for more of the line
+            b = r and book().photo(r['id'], (w / 2 - x, -250, 2 * x, 480 if x > max(w / 2 + 95, 175) else 400), 2.4 if x < 420 else 2.)
             return self.out(b, 'image/webp', keep=True) if b else self.out(b'not here', 'text/plain', 404)
         m = re.fullmatch(r'/photo/(\d+w?)\.webp', p)
         if m:
