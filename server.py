@@ -200,6 +200,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if m[1] == 'wide':
                 return self.out(b.photo(r['id'], (-110, -230, r['w'] + 220, 445), 2.2), 'image/webp', keep=True)
             return self.out(gzip.compress(json.dumps(dict(id=r['id'], line=r['line'], w=r['w'], first=b.write(b.near.absolute(r['d'])), now=b.M.of(r['id']), lines=b.lines(r), around=[dict(line=l, d=d) for _, l, d in b.around(r['id'], -230, 215)]), ensure_ascii=False).encode()), packed=True)
+        if p == '/master-commits':                               # every correction of a master key, newest first
+            return self.out(gzip.compress(json.dumps(book().M.commits() if book() else [], ensure_ascii=False).encode()), packed=True)
         if p == '/history':                               # every commit, newest first
             with LOCK:
                 c = db()

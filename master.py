@@ -98,7 +98,7 @@ def dark(a):
 class Master:
     def __init__(self, db, copies, borders):
         self.db, self.C, self.borders, self.lock = db, copies, borders, threading.RLock()
-        self.done, self.fix, self.rows, self.gone = {}, {}, {}, set()
+        self.done, self.fix, self.rows, self.gone, self.then = {}, {}, {}, set(), {}
         c = self.open()
         c.execute('create table if not exists fix(n integer primary key autoincrement, id integer, at text, steps text, reading text)')
         if 'said' not in [q[1] for q in c.execute('pragma table_info(fix)')]:
@@ -252,6 +252,22 @@ class Master:
 
     def all(self):
         return [{k: v for k, v in self.of(i).items() if k != 'steps'} for i in self.fix]
+
+    def commits(self, n=200):
+        """every correction, also those that a later one has taken the place of, newest first, each with the outline it left on its line"""
+        c = self.open()
+        F = c.execute('select n, id, at, steps, reading from fix order by n desc limit ?', (n,)).fetchall()
+        c.close()
+        o = []
+        for n, i, at, steps, reading in F:
+            r = self.C.first(i)
+            if not r:
+                continue
+            if n not in self.then:
+                P = self.C.near.absolute(r['d'])
+                self.then[n] = self.C.write(self.polygons(masks(P, r['w'], json.loads(steps)) == HERE) if steps != '[]' else P), self.C.write(P)
+            o.append(dict(id=i, at=at, reading=reading, d=self.then[n][0], first=self.then[n][1], w=r['w'], back=steps == '[]' and not reading, master=True))
+        return o
 
     def export(self):
         """every correction in force, for the next run of the outlines"""
