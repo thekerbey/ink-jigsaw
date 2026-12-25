@@ -31,6 +31,22 @@ def check(steps, w):
     return out
 
 
+def answers(a):
+    """what the person said when the correction was checked with them: only known words and small numbers go in"""
+    if not isinstance(a, dict):
+        return None
+    o = dict(sure=[q for q in ('rubbed', 'drawn', 'above', 'below') if q in (a.get('sure') or [])])
+    for k in ('words', 'guess'):
+        if a.get(k) in ('one', 'part', 'two', 'unsure'):
+            o[k] = a[k]
+    for k in ('gap', 'gap_odds', 'space_before', 'space_after'):
+        if isinstance(a.get(k), (int, float)) and -1000 < a[k] < 1000:
+            o[k] = round(float(a[k]), 3)
+    if a.get('against_our_guess') is True:
+        o['against_our_guess'] = True
+    return o
+
+
 def masks(P, w, steps):
     """who each dot of ink belongs to after the steps: a picture of NONE, HERE, ABOVE, BELOW"""
     W, H = int((w + 2 * PAD) * S), (UP + DOWN) * S
@@ -85,6 +101,8 @@ class Master:
         self.done, self.fix, self.rows, self.gone = {}, {}, {}, set()
         c = self.open()
         c.execute('create table if not exists fix(n integer primary key autoincrement, id integer, at text, steps text, reading text)')
+        if 'said' not in [q[1] for q in c.execute('pragma table_info(fix)')]:
+            c.execute('alter table fix add column said text')     # the answers to the questions before it was saved
         c.execute('create table if not exists drawn(id integer primary key, outline text, letter text)')      # symbols that drawings opened, as they were then
         c.commit()
         c.close()
@@ -96,16 +114,16 @@ class Master:
     def load(self):
         """what follows from all corrections in force"""
         c = self.open()
-        F = c.execute('select n, id, at, steps, reading from fix where n in (select max(n) from fix group by id) order by n').fetchall()
+        F = c.execute('select n, id, at, steps, reading, said from fix where n in (select max(n) from fix group by id) order by n').fetchall()
         c.close()
         with self.lock:
             fix, rows, gone, now = {}, {}, set(), {n for n, *_ in F}
             if self.C.A:                                     # what an earlier correction opened is no longer there to be found
                 self.C.A.empty |= {k for k in range(self.C.A.first, len(self.C.A.rows)) if self.C.A.rows[k][1] == 'corrected' and (-self.C.A.rows[k][0] - NEW) // 10 not in now}
-            for n, i, at, steps, reading in F:
+            for n, i, at, steps, reading, said in F:
                 steps = json.loads(steps)
                 if steps or reading:
-                    fix[i] = dict(n=n, at=at, steps=steps, reading=reading)
+                    fix[i] = dict(n=n, at=at, steps=steps, reading=reading, said=json.loads(said) if said else None)
                     if n not in self.done:                    # a correction never changes once it is written
                         self.done[n] = self.work(n, i, steps, reading)
                     rows.update(self.done[n][0])
@@ -195,15 +213,16 @@ class Master:
             d[r['sym']] = d.get(r['sym'], 0) + 1
         A.recount(d)
 
-    def save(self, i, steps, reading):
+    def save(self, i, steps, reading, said=None):
         r = self.C.first(i)
         if not r:
             raise ValueError
         steps, reading = self.found(r, check(steps, r['w'])), str(reading or '').strip()[:60]
+        said = answers(said)
         with self.lock:
             c = self.open()
             with c:
-                c.execute('insert into fix(id, at, steps, reading) values(?,?,?,?)', (i, time.strftime('%Y-%m-%dT%H:%M:%S%z'), json.dumps(steps), reading))
+                c.execute('insert into fix(id, at, steps, reading, said) values(?,?,?,?,?)', (i, time.strftime('%Y-%m-%dT%H:%M:%S%z'), json.dumps(steps), reading, json.dumps(said) if said else None))
             c.close()
             self.load()
         return self.of(i)
@@ -239,5 +258,5 @@ class Master:
         for i, f in self.fix.items():
             r, o = self.C.first(i), self.rows.get(i)
             if r:
-                yield dict(id=i, page=r['side'], line=r['line'], place_in_line=r['k'], date=f['at'], reading=f['reading'], not_writing=i in self.gone and not any(v.get('moved_from') == i for v in self.rows.values()), x=r['x'], base=r['base'], line_pitch=r['pitch'], first_outline=r['d'], outline=o['d'] if o else '',
+                yield dict(id=i, page=r['side'], line=r['line'], place_in_line=r['k'], date=f['at'], reading=f['reading'], checked=f['said'], not_writing=i in self.gone and not any(v.get('moved_from') == i for v in self.rows.values()), x=r['x'], base=r['base'], line_pitch=r['pitch'], first_outline=r['d'], outline=o['d'] if o else '',
                            to_other_lines=[dict(id=v['id'], line=v['line'], x=v['x'], base=v['base'], outline=v['d']) for v in self.rows.values() if v.get('moved_from') == i], steps=f['steps'])

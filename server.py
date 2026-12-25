@@ -223,7 +223,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             try:
                 d = json.loads(body)
                 b = book()
-                r = b.M.save(int(d['id']), d['steps'], d.get('reading'))
+                r = b.M.save(int(d['id']), d['steps'], d.get('reading'), d.get('said'))
                 b.changed()
                 return self.out(json.dumps(r).encode())
             except Exception as e:
