@@ -679,6 +679,10 @@ class Copies:
         head = lambda i: A.home(A.at[int(i)], moved, joined)
         face = lambda h: int(str(h).split(':')[0])
         known = lambda h: mine(face(h)) and (':' not in str(h) or h in set(moved.values())) and h not in joined      # a family that is there
+        if do == 'all':                                       # every symbol of one family, to choose them all at once
+            if not known(q['of']):
+                raise ValueError
+            return dict(ids=[A.rows[n][0] for n in range(len(A.rows)) if not A.off(n) and str(A.home(n, moved, joined)) == str(q['of'])][:5000])
         if do == 'near':                                      # the main symbols of the families, the one that is most like these symbols first
             I = [int(i) for i in q['ids'][:12]]
             if not I or not all(map(mine, I)):
@@ -710,7 +714,7 @@ class Copies:
                 if do == 'move':
                     I = list(dict.fromkeys(int(i) for i in q['ids']))
                     new = q['to'] == 'new'
-                    if not 0 < len(I) <= 500 or not all(map(mine, I)) or not new and not known(q['to']):
+                    if not 0 < len(I) <= 5000 or not all(map(mine, I)) or not new and not known(q['to']):
                         raise ValueError
                     to = I[0] if new else q['to']
                     if new and len(I) > 2:                    # the one that is most like all others gives its face to the group
